@@ -387,6 +387,10 @@ tingyun:
 # 企业微信机器人 webhook 地址，用于发送告警通知
 wecom_webhook: ""
 
+# SQL 查询页面（miku -cmd sql）用户自定义预设的保存目录，留空默认 ~/.mikutools
+# 预设文件名固定为 sql_presets.json
+sql_preset_dir: ""
+
 # miku-sched panic 检查的节点列表
 sched_panic_nodes:
   - ""

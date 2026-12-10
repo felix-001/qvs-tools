@@ -1,12 +1,16 @@
 package miku
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,6 +118,8 @@ func (s *SQLServer) StartServer() {
 	mux.HandleFunc("/api/v1/columns", s.columnsHandler)
 	mux.HandleFunc("/api/v1/query", s.queryHandler)
 	mux.HandleFunc("/api/v1/query/cancel", s.cancelQueryHandler)
+	mux.HandleFunc("/api/v1/presets", s.presetsHandler)
+	mux.HandleFunc("/api/v1/presets/", s.presetsHandler)
 
 	fmt.Println("SQL 查询页面启动成功！")
 	fmt.Printf("请访问: http://localhost:%d\n", s.port)
@@ -309,6 +315,269 @@ func (s *SQLServer) cancelQueryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("sql cancel requestId=%s found=%v", req.RequestID, ok)
 	writeJSON(w, map[string]any{"cancelled": ok, "count": count, "request_id": req.RequestID})
+}
+
+/* ---------------- 用户自定义预设（保存在本地文件） ---------------- */
+
+// sqlPresetCond 单条筛选条件：field 为表字段或 remote-isp/remote-region 等别名，
+// op 取值：=、!=、in、not in、like（包含）、not like、range（>=value 且 <=value2）。
+type sqlPresetCond struct {
+	Field  string `json:"field"`
+	Op     string `json:"op"`
+	Value  string `json:"value"`
+	Value2 string `json:"value2,omitempty"` // 仅 range 使用
+}
+
+// sqlPreset 用户自定义预设
+type sqlPreset struct {
+	Name       string          `json:"name"`
+	Desc       string          `json:"desc,omitempty"`
+	Conditions []sqlPresetCond `json:"conditions"`
+	UpdatedAt  string          `json:"updated_at,omitempty"`
+}
+
+type sqlPresetFile struct {
+	Presets []sqlPreset `json:"presets"`
+}
+
+// presetDir 返回用户自定义预设目录：mikutool.yaml 的 sql_preset_dir，默认 ~/.mikutools
+func (s *SQLServer) presetDir() string {
+	if s.config != nil {
+		if d := strings.TrimSpace(s.config.SQLPresetDir); d != "" {
+			return expandHome(d)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".mikutools"
+	}
+	return filepath.Join(home, ".mikutools")
+}
+
+func (s *SQLServer) presetFile() string {
+	return filepath.Join(s.presetDir(), "sql_presets.json")
+}
+
+func (s *SQLServer) loadPresets() ([]sqlPreset, error) {
+	data, err := os.ReadFile(s.presetFile())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []sqlPreset{}, nil
+		}
+		return nil, err
+	}
+	var f sqlPresetFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("解析预设文件失败(%s): %v", s.presetFile(), err)
+	}
+	return f.Presets, nil
+}
+
+func (s *SQLServer) savePresets(list []sqlPreset) error {
+	dir := s.presetDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("创建预设目录失败(%s): %v", dir, err)
+	}
+	data, err := json.MarshalIndent(sqlPresetFile{Presets: list}, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := s.presetFile() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return fmt.Errorf("写入预设文件失败: %v", err)
+	}
+	return os.Rename(tmp, s.presetFile())
+}
+
+// presetsHandler 预设读写接口
+// GET  /api/v1/presets                 列出全部预设
+// POST /api/v1/presets                 新增或保存（body: {name, desc, conditions, old_name}）
+// POST /api/v1/presets/delete          删除（body: {name}）
+func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		list, err := s.loadPresets()
+		if err != nil {
+			writeJSONError(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"presets": list, "dir": s.presetDir()})
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	action := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/presets"), "/")
+	if action == "/delete" {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, fmt.Errorf("请求解析失败: %v", err))
+			return
+		}
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
+			writeJSONError(w, fmt.Errorf("预设名称不能为空"))
+			return
+		}
+		list, err := s.loadPresets()
+		if err != nil {
+			writeJSONError(w, err)
+			return
+		}
+		out := make([]sqlPreset, 0, len(list))
+		found := false
+		for _, p := range list {
+			if p.Name == name {
+				found = true
+				continue
+			}
+			out = append(out, p)
+		}
+		if !found {
+			writeJSONError(w, fmt.Errorf("预设不存在: %s", name))
+			return
+		}
+		if err := s.savePresets(out); err != nil {
+			writeJSONError(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"deleted": true, "presets": out, "dir": s.presetDir()})
+		return
+	}
+
+	// 放宽解析：value / value2 可能被前端以数字、布尔传递，统一按字符串处理
+	var raw struct {
+		Name       string `json:"name"`
+		Desc       string `json:"desc"`
+		OldName    string `json:"old_name"`
+		Conditions []struct {
+			Field  string `json:"field"`
+			Op     string `json:"op"`
+			Value  any    `json:"value"`
+			Value2 any    `json:"value2"`
+		} `json:"conditions"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(mustReadAll(r))).Decode(&raw); err != nil {
+		writeJSONError(w, fmt.Errorf("请求解析失败: %v", err))
+		return
+	}
+	req := struct {
+		Name       string
+		Desc       string
+		OldName    string
+		Conditions []sqlPresetCond
+	}{Name: raw.Name, Desc: raw.Desc, OldName: raw.OldName}
+	for _, c := range raw.Conditions {
+		req.Conditions = append(req.Conditions, sqlPresetCond{
+			Field:  strings.TrimSpace(c.Field),
+			Op:     strings.TrimSpace(c.Op),
+			Value:  stringifyValue(c.Value),
+			Value2: stringifyValue(c.Value2),
+		})
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSONError(w, fmt.Errorf("预设名称不能为空"))
+		return
+	}
+	conds := make([]sqlPresetCond, 0, len(req.Conditions))
+	for _, c := range req.Conditions {
+		if c.Field == "" {
+			continue
+		}
+		if c.Op == "" {
+			c.Op = "="
+		}
+		conds = append(conds, c)
+	}
+	if len(conds) == 0 {
+		writeJSONError(w, fmt.Errorf("至少配置一条筛选条件"))
+		return
+	}
+
+	preset := sqlPreset{
+		Name:       name,
+		Desc:       strings.TrimSpace(req.Desc),
+		Conditions: conds,
+		UpdatedAt:  time.Now().Format(time.RFC3339),
+	}
+
+	list, err := s.loadPresets()
+	if err != nil {
+		writeJSONError(w, err)
+		return
+	}
+	oldName := strings.TrimSpace(req.OldName)
+	idx := -1
+	if oldName != "" {
+		for i, p := range list {
+			if p.Name == oldName {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			writeJSONError(w, fmt.Errorf("要修改的预设不存在: %s", oldName))
+			return
+		}
+		// 改名后不能与其它已有预设重名
+		for _, p := range list {
+			if p.Name == name && p.Name != oldName {
+				writeJSONError(w, fmt.Errorf("预设名称已存在: %s", name))
+				return
+			}
+		}
+	} else {
+		for _, p := range list {
+			if p.Name == name {
+				writeJSONError(w, fmt.Errorf("预设名称已存在: %s", name))
+				return
+			}
+		}
+	}
+	if idx >= 0 {
+		list[idx] = preset
+	} else {
+		list = append(list, preset)
+	}
+	if err := s.savePresets(list); err != nil {
+		writeJSONError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"saved": true, "presets": list, "dir": s.presetDir()})
+}
+
+func mustReadAll(r *http.Request) []byte {
+	defer r.Body.Close()
+	var buf bytes.Buffer
+	buf.ReadFrom(r.Body)
+	return buf.Bytes()
+}
+
+// stringifyValue 把 JSON 值统一转成字符串（数字/布尔也能直接当筛选值用）
+func stringifyValue(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(t)
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	case json.Number:
+		return t.String()
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	default:
+		return strings.TrimSpace(fmt.Sprintf("%v", t))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

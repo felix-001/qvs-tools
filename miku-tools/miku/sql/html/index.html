@@ -92,6 +92,40 @@
   .preset-box .chk input[type=radio] { margin: 3px 0 0; flex: 0 0 auto; }
   .preset-box .chk label { flex: 1; min-width: 0; line-height: 1.45; cursor: pointer; }
   .preset-box .chk small { display: block; color: #999; font-size: 11px; line-height: 1.4; }
+  /* 用户自定义预设：单选项 + 编辑/删除按钮 */
+  .preset-box .preset-user .chk { display: flex; align-items: flex-start; gap: 6px; }
+  .preset-box .preset-user .preset-user-main { flex: 1; min-width: 0; }
+  .preset-box .preset-user .preset-op {
+    flex: 0 0 auto; display: flex; gap: 2px; padding-top: 1px;
+  }
+  .preset-box .preset-user .preset-op button {
+    padding: 0 5px; font-size: 11px; line-height: 18px; height: 20px;
+    border-radius: 3px;
+  }
+  .preset-box .preset-user .preset-op button.del { color: #d9534f; border-color: #e8b9b7; }
+  .preset-box .preset-user .preset-op button.del:hover { background: #fdf2f1; }
+  .preset-box .preset-actions { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #d9e6f7; }
+  .preset-box .preset-actions button { width: 100%; padding: 4px 10px; font-size: 12px; }
+  .preset-cond-list { margin-bottom: 6px; }
+  /* 条件行：字段 + 比较 + 值 + 结束值 + 删除；窄屏自动换行 */
+  .preset-cond-row {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    margin-bottom: 6px; align-items: flex-end;
+  }
+  .preset-cond-row > .pc-field { flex: 1 1 150px; min-width: 110px; }
+  .preset-cond-row > .pc-op { flex: 0 0 132px; }
+  .preset-cond-row > .pc-val { flex: 1 1 130px; min-width: 100px; }
+  .preset-cond-row > .pc-val2 { flex: 1 1 110px; min-width: 90px; }
+  .preset-cond-row > .pc-del { flex: 0 0 30px; }
+  .preset-cond-row .fl { white-space: nowrap; }
+  .preset-cond-row .pc-del button { width: 100%; padding: 6px 0; font-size: 15px; line-height: 1; }
+  .preset-modal-hint { font-size: 12px; color: #666; margin-bottom: 8px; line-height: 1.5; }
+  .preset-modal-foot {
+    display: flex; gap: 8px; align-items: center;
+    margin-top: 10px; padding-top: 10px; border-top: 1px solid #eee;
+  }
+  .preset-modal-foot .spacer { flex: 1; min-width: 0; }
+  .preset-modal-foot button { white-space: nowrap; flex: 0 0 auto; }
   /* 通用追加筛选：字段 / 比较 / 值 / 删除 */
   .extra-filter-row { flex-wrap: wrap; margin-bottom: 8px; }
   .extra-filter-row > .ef-field-box { flex: 1 1 0; min-width: 0; order: 1; }
@@ -101,6 +135,10 @@
   .extra-filter-row .ef-del {
     width: 100%; padding: 6px 0; font-size: 15px; line-height: 1;
   }
+  /* 值 + 结束值（范围模式才启用结束值） */
+  .extra-filter-row .ef-val-row { display: flex; gap: 6px; }
+  .extra-filter-row .ef-val-row .ef-val { flex: 1 1 0; min-width: 0; }
+  .extra-filter-row .ef-val-row .ef-val2 { flex: 1 1 0; min-width: 0; }
   .extra-filter-box {
     border: 1px solid #e3ebf5; background: #fafcff;
     border-radius: 6px; padding: 8px 10px; margin-bottom: 10px;
@@ -252,6 +290,16 @@
   html.mobile .row > div[style*="flex:0 0 76px"],
   html.mobile .row > div[style*="flex:0 0 74px"],
   html.mobile .row > div[style*="flex:0 0 90px"] { flex: 0 0 86px !important; }
+  /* 自定义预设弹窗：条件行每行两块，保存按钮占满 */
+  html.mobile .preset-cond-row > .pc-field { flex: 1 1 100%; }
+  html.mobile .preset-cond-row > .pc-op { flex: 1 1 46%; }
+  html.mobile .preset-cond-row > .pc-val { flex: 1 1 46%; }
+  html.mobile .preset-cond-row > .pc-val2 { flex: 1 1 46%; }
+  html.mobile .preset-cond-row > .pc-del { flex: 0 0 44px; }
+  html.mobile .preset-modal-foot { flex-wrap: wrap; }
+  html.mobile .preset-modal-foot #presetDirHint { flex: 1 1 100%; }
+  html.mobile .preset-modal-foot #btnCancelPreset { flex: 1 1 0; }
+  html.mobile .preset-modal-foot #btnSavePreset { flex: 1 1 0; }
   /* 操作按钮：执行查询独占一行，停止/重建各占一半 */
   html.mobile .toolbar .spacer { display: none; }
   html.mobile .toolbar #btnRun { flex: 1 1 100%; font-size: 15px; padding: 11px 14px; }
@@ -476,14 +524,20 @@
       <div class="status" id="fOutModeHint"></div>
     </div>
 
-    <!-- 宽表（默认表 dwd_flowd_miku_streamd_log 等）的筛选条件 -->
-    <div id="filterFlowd">
-    <div class="preset-box">
+    <!-- 预设模式：宽表 / 窄表都展示（窄表里内置预设隐藏，用户预设按窄表字段映射） -->
+    <div class="preset-box" id="presetBox">
       <div class="preset-title">预设模式</div>
       <div class="chk"><input type="radio" name="fPreset" id="fPresetNone" value="" checked><label for="fPresetNone">自定义（不套用预设）</label></div>
-      <div class="chk"><input type="radio" name="fPreset" id="fPresetPlayFail" value="play-fail"><label for="fPresetPlayFail">排查播放失败 <small>httpresponsecode not in (200, 302)、type = player</small></label></div>
-      <div class="chk"><input type="radio" name="fPreset" id="fPresetOrigin" value="origin"><label for="fPresetOrigin">排查回源 <small>type = puller、勾选回源请求</small></label></div>
+      <div class="chk preset-builtin"><input type="radio" name="fPreset" id="fPresetPlayFail" value="play-fail"><label for="fPresetPlayFail">排查播放失败 <small>httpresponsecode not in (200, 302)、type = player</small></label></div>
+      <div class="chk preset-builtin"><input type="radio" name="fPreset" id="fPresetOrigin" value="origin"><label for="fPresetOrigin">排查回源 <small>type = puller、勾选回源请求</small></label></div>
+      <div id="presetUserList"></div>
+      <div class="preset-actions">
+        <button class="ghost" id="btnAddPreset" type="button" title="添加一个自定义预设（字段 + 比较 + 值，可多条）">＋ 添加预设</button>
+      </div>
     </div>
+
+    <!-- 宽表（默认表 dwd_flowd_miku_streamd_log 等）的筛选条件 -->
+    <div id="filterFlowd">
     <div class="row">
       <div class="chk"><input type="checkbox" id="fRemoteIsp" checked><label for="fRemoteIsp" title="ipresolve(remoteaddr 的 IP 部分, 'isp')，兼容 1.2.3.4:port 与 [ipv6]:port">附加列 remote-isp（运营商）</label></div>
     </div>
@@ -842,6 +896,47 @@
   </div>
 </div>
 
+<!-- 用户自定义预设编辑弹窗 -->
+<div class="modal" id="presetModal">
+  <div class="modal-box" style="width:min(720px,92vw)">
+    <div class="modal-head">
+      <b id="presetModalTitle">添加预设</b>
+      <button class="modal-close" id="btnClosePresetModal" type="button">&times;</button>
+    </div>
+    <div class="preset-modal-hint">
+      预设只负责把下面这些筛选条件填好，时间/流/bucket 等其余条件由主界面自行补充。
+      条件之间是「并且(AND)」关系。
+    </div>
+    <div class="row">
+      <div>
+        <label class="fl">预设名称</label>
+        <input type="text" id="presetName" placeholder="如：4xx 播放失败" autocomplete="off">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="fl">说明（可选）</label>
+        <input type="text" id="presetDesc" placeholder="显示在预设名称下方的说明文字" autocomplete="off">
+      </div>
+    </div>
+    <div class="section-title" style="margin:12px 0 6px">筛选条件（可添加多条）</div>
+    <div class="preset-cond-list" id="presetCondList"></div>
+    <datalist id="presetFieldList"></datalist>
+    <div class="row" style="margin-bottom:0">
+      <div>
+        <button class="ghost" id="btnAddPresetCond" type="button" style="width:100%">＋ 添加条件</button>
+      </div>
+    </div>
+    <div class="status" id="presetModalStatus" style="margin-top:8px"></div>
+    <div class="preset-modal-foot">
+      <span class="status" id="presetDirHint" style="font-size:11px;color:#999"></span>
+      <span class="spacer"></span>
+      <button class="ghost" id="btnCancelPreset" type="button">取消</button>
+      <button id="btnSavePreset" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
 <!-- 列筛选下拉面板 -->
 <div class="col-pop" id="colPop">
   <div class="col-pop-head">
@@ -897,6 +992,11 @@
     stopping: false,    // 是否为用户主动停止
     cancelOk: false,    // 后端是否确认取消
     detailKV: null,     // 行详情弹窗当前行的 {列名: 值}，供「排查回源」使用
+    presets: [],        // 用户自定义预设（来自 ~/.mikutools/sql_presets.json）
+    activePreset: '',   // 当前选中的预设 value（user:<name> 表示用户预设）
+    presetFields: [],   // 预设回填到专用输入框的字段名，切预设时据此清理
+    presetPrev: {},     // 预设写入前专用输入框的原值，切回自定义时还原
+    presetRows: [],     // 预设回填到追加筛选的行，切预设时据此清理
   };
 
   /* ---------------- 基础请求 ---------------- */
@@ -1071,6 +1171,19 @@
     state.narrowTable = table;
     $('filterFlowd').style.display = narrow ? 'none' : '';
     $('filterOds').style.display = narrow ? '' : 'none';
+    // 内置预设只针对宽表字段（type / httpresponsecode / customersource），窄表隐藏
+    document.querySelectorAll('#presetBox .preset-builtin').forEach((el) => {
+      el.style.display = narrow ? 'none' : '';
+    });
+    if (narrow) {
+      // 窄表下若正套用内置预设，退回「自定义」，避免条件无处可填
+      const active = state.activePreset || '';
+      if (active === 'play-fail' || active === 'origin') {
+        state.activePreset = '';
+        $('fPresetNone').checked = true;
+        clearPresetFill();
+      }
+    }
     // 聚合统计只对宽表生效（窄表是原始日志体，不做分组统计）
     if ($('aggPanel')) $('aggPanel').style.display = narrow ? 'none' : '';
     if (narrow) {
@@ -1141,6 +1254,7 @@
     applyFilterLayout(table);
     syncAggInputs();
     syncExtraFilterFields();
+    if ($('presetFieldList')) syncPresetFieldList();
     renderColumns();
     renderExcludeColumns();
     buildSQL();
@@ -1354,6 +1468,8 @@
     const day = odsDayValue();
     if (day) conds.push('day = ' + sqlStr(day));
     buildRangeCond(conds, 'minute', 'fOdsMinute', 'fOdsMinuteMode', 'fOdsMinuteEnd');
+    // 预设条件：窄表只有 event_time/body/day/minute，映射不进这四列的（宽表字段）
+    // 由 fillPresetConds 判断后落到「追加筛选」行，用户可自行删除或修改
     return conds.concat(extraFilterConds());
   }
 
@@ -1561,15 +1677,31 @@
       const fieldEl = row.querySelector('.ef-field');
       const opEl = row.querySelector('.ef-op');
       const valEl = row.querySelector('.ef-val');
+      const val2El = row.querySelector('.ef-val2');
       if (!fieldEl || !opEl || !valEl) return;
       const field = fieldEl.value.trim();
       const valRaw = valEl.value.trim();
-      if (!field || !valRaw) return;
+      const val2Raw = val2El ? val2El.value.trim() : '';
+      if (!field) return;
       const expr = extraFieldExpr(field);
       const type = columnTypeOf(field);
+      const op = opEl.value;
+      if (op === 'range') {
+        if (valRaw) conds.push(expr + ' >= ' + extraFilterLiteral(valRaw, type));
+        if (val2Raw) conds.push(expr + ' <= ' + extraFilterLiteral(val2Raw, type));
+        return;
+      }
+      if (!valRaw) return;
+      if (op === 'like') {
+        conds.push(expr + ' LIKE ' + sqlStr('%' + valRaw + '%'));
+        return;
+      }
+      if (op === 'not like') {
+        conds.push(expr + ' NOT LIKE ' + sqlStr('%' + valRaw + '%'));
+        return;
+      }
       const vals = splitCommaList(valRaw);
       if (!vals.length) return;
-      const op = opEl.value;
       if (op === 'in' || op === 'not in') {
         conds.push(expr + ' ' + op.toUpperCase() + ' ('
           + vals.map((v) => extraFilterLiteral(v, type)).join(', ') + ')');
@@ -1581,8 +1713,21 @@
     return conds;
   }
 
+  // range / like 之外的模式无需结束值输入框，切换比较时联动启用
+  function syncExtraFilterOps() {
+    extraFilterRows().forEach((row) => {
+      const opEl = row.querySelector('.ef-op');
+      const val2El = row.querySelector('.ef-val2');
+      if (!opEl || !val2El) return;
+      const isRange = opEl.value === 'range';
+      val2El.disabled = !isRange;
+      if (!isRange) val2El.value = '';
+    });
+  }
+
   // 追加一行筛选条件（字段 / 比较 / 值 / 删除）
-  function addExtraFilterRow() {
+  // preset 为预设条件时可预填 field / op / value / value2
+  function addExtraFilterRow(preset) {
     const list = $('extraFilterList');
     if (!list) return;
     const row = document.createElement('div');
@@ -1598,23 +1743,40 @@
       + '<option value="!=">!=</option>'
       + '<option value="in">in</option>'
       + '<option value="not in">not in</option>'
+      + '<option value="like">包含</option>'
+      + '<option value="not like">不包含</option>'
+      + '<option value="range">范围</option>'
       + '</select>'
       + '</div>'
       + '<div class="ef-val-box">'
       + '<label class="fl">值</label>'
+      + '<div class="ef-val-row">'
       + '<input type="text" class="ef-val" placeholder="多值用逗号分隔" autocomplete="off">'
+      + '<input type="text" class="ef-val2" placeholder="结束值(范围)" autocomplete="off" disabled>'
+      + '</div>'
       + '</div>'
       + '<div class="ef-del-box">'
       + '<button class="ghost ef-del" type="button" title="删除该筛选条件">×</button>'
       + '</div>';
     list.appendChild(row);
 
+    if (preset) {
+      row.querySelector('.ef-field').value = preset.field || '';
+      row.querySelector('.ef-op').value = preset.op || '=';
+      row.querySelector('.ef-val').value = preset.value == null ? '' : String(preset.value);
+      const val2 = row.querySelector('.ef-val2');
+      val2.value = preset.value2 == null ? '' : String(preset.value2);
+      val2.disabled = row.querySelector('.ef-op').value !== 'range';
+    }
+
     row.querySelectorAll('input, select').forEach((el) => {
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', buildSQL);
     });
+    row.querySelector('.ef-op').addEventListener('change', syncExtraFilterOps);
     const del = row.querySelector('.ef-del');
     del.addEventListener('click', () => {
       row.remove();
+      if (!extraFilterRows().length) addExtraFilterRow();
       buildSQL();
     });
     return row;
@@ -2059,9 +2221,118 @@
     $('fCustomerSource').checked = false;
   }
 
+  // 预设条件里能映射到左侧专用输入框的字段。
+  // fields: 数值输入框；opSel: 比较下拉；ops: 该输入框能表达的比较方式（不在此列表的
+  // 一律退回「追加筛选」行，避免 like / 不等于等语义被吞掉）；
+  // modeSel + endField: hour/minute 这类「= / 范围」模式的字段。
+  const PRESET_FIELDS = {
+    streamname: { fields: ['fStream'], ops: ['='] },
+    appname: { fields: ['fApp'], opSel: 'fAppOp', ops: ['=', '!=', 'in', 'not in'] },
+    nodeid: { fields: ['fNodeId'], opSel: 'fNodeIdOp', ops: ['=', '!=', 'in', 'not in'] },
+    day: { fields: ['fDay'], ops: ['='] },
+    hour: { fields: ['fHour'], ops: ['=', 'range'], modeSel: 'fHourMode', endField: 'fHourEnd' },
+    minute: { fields: ['fMinute'], ops: ['=', 'range'], modeSel: 'fMinuteMode', endField: 'fMinuteEnd' },
+    protocol: { fields: ['fProtocol'], ops: ['='] },
+    type: { fields: ['fType'], ops: ['='] },
+    requestid: { fields: ['fRequestId'], ops: ['='] },
+    httpresponsecode: { fields: ['fHttpCode'], opSel: 'fHttpCodeOp', ops: ['=', '!=', 'in', 'not in'] },
+    status: { fields: ['fStatus'], opSel: 'fStatusOp', ops: ['=', '!=', 'in', 'not in'] },
+    errordetail: { fields: ['fErrDetail'], opSel: 'fErrDetailOp', ops: ['=', '!=', 'in', 'not in'] },
+    // like（包含）在宽表有专用输入框：request / localip / remoteip
+    request: { fields: ['fRequest'], ops: ['like'] },
+    localaddr: { fields: ['fLocalIp'], ops: ['like'] },
+    remoteaddr: { fields: ['fRemoteIp'], ops: ['like'] },
+  };
+
+  // 窄表（event_time/body/day/minute）只有 body 包含 + day + minute 三个条件，
+  // 预设条件按此映射；映射不上的（宽表字段）落到「追加筛选」行。
+  const PRESET_FIELDS_NARROW = {
+    body: { fields: ['fOdsBody'], ops: ['like'] },
+    day: { fields: ['fOdsDay'], ops: ['='] },
+    minute: { fields: ['fOdsMinute'], ops: ['=', 'range'], modeSel: 'fOdsMinuteMode', endField: 'fOdsMinuteEnd' },
+  };
+
+  // 当前表形态下可用的预设字段映射
+  function presetFieldSpecs() {
+    return currentIsNarrow() ? PRESET_FIELDS_NARROW : PRESET_FIELDS;
+  }
+
+  // 记下某个输入框在预设写入前的值，供切回「自定义」时还原
+  function rememberField(id) {
+    if (!id || !$(id)) return;
+    if (!state.presetPrev[id]) state.presetPrev[id] = $(id).value;
+  }
+
+  // 把一条预设条件写进左侧专用输入框
+  function writePresetField(spec, value, cond) {
+    (spec.fields || []).forEach((id) => { if ($(id)) { rememberField(id); $(id).value = value; } });
+    if (spec.opSel && $(spec.opSel)) { rememberField(spec.opSel); $(spec.opSel).value = cond.op; }
+    if (spec.modeSel && $(spec.modeSel)) { rememberField(spec.modeSel); $(spec.modeSel).value = cond.op === 'range' ? 'range' : 'eq'; }
+    if (spec.endField && $(spec.endField)) { rememberField(spec.endField); $(spec.endField).value = cond.op === 'range' ? (cond.value2 || '') : ''; }
+  }
+
+  // 清掉预设回填产生的内容：专用输入框还原为预设写入前的值 + 移除预设带来的追加筛选行。
+  // 只动本次预设写过的字段，用户手动填的其它条件保持不变。
+  function clearPresetFill() {
+    Object.keys(state.presetPrev || {}).forEach((id) => {
+      if ($(id)) $(id).value = state.presetPrev[id];
+    });
+    state.presetPrev = {};
+    state.presetFields = [];
+    const rows = (state.presetRows || []).slice();
+    state.presetRows = [];
+    rows.forEach((row) => { if (row.parentNode) row.remove(); });
+    // 移除后若一行不剩，补一条空行（与初始状态一致，便于用户继续手动加条件）
+    if (!extraFilterRows().length) addExtraFilterRow();
+  }
+
+  // 把预设条件回填到左侧筛选条件：能落到专用输入框的直接填，
+  // 其余（自定义字段、like、范围等不匹配的表达式）落到「追加筛选」行。
+  function fillPresetConds(conds) {
+    const rest = [];
+    const specs = presetFieldSpecs();
+    state.presetFields = [];
+    (conds || []).forEach((c) => {
+      const field = String(c.field || '').trim();
+      if (!field) return;
+      const key = field.toLowerCase();
+      const op = String(c.op || '=').trim().toLowerCase();
+      const value = c.value == null ? '' : String(c.value).trim();
+      const spec = specs[key];
+      if (spec && (spec.ops || []).indexOf(op) >= 0 && value) {
+        writePresetField(spec, value, { op, value2: c.value2 == null ? '' : String(c.value2).trim() });
+        if (state.presetFields.indexOf(key) < 0) state.presetFields.push(key);
+        return;
+      }
+      rest.push(c);
+    });
+    if (!rest.length) return;
+    // 追加筛选区默认会预置一条空行，先移除空行，避免多出一行空白
+    extraFilterRows().forEach((r) => {
+      const f = r.querySelector('.ef-field');
+      const v = r.querySelector('.ef-val');
+      if ((!f || !f.value.trim()) && (!v || !v.value.trim())) r.remove();
+    });
+    rest.forEach((c) => {
+      const row = addExtraFilterRow({
+        field: String(c.field || '').trim(),
+        op: String(c.op || '=').trim().toLowerCase(),
+        value: c.value,
+        value2: c.value2,
+      });
+      if (row) state.presetRows.push(row);
+    });
+  }
+
   function applyPreset(name) {
-    if (!name) return; // 自定义：保留用户已填的条件
+    if (!name) {
+      // 自定义：清掉预设带来的条件，其他手动条件保留
+      clearPresetFill();
+      buildSQL();
+      return;
+    }
     resetPresetFields();
+    clearPresetFill();
     if (name === 'play-fail') {
       // 排查播放失败：非 200/302 的播放请求
       $('fHttpCodeOp').value = 'not in';
@@ -2071,8 +2342,294 @@
       // 排查回源：回源拉流请求
       $('fType').value = 'puller';
       $('fCustomerSource').checked = true;
+    } else if (name.indexOf('user:') === 0) {
+      // 用户自定义预设：把条件回填到左侧对应的筛选条件
+      const key = name.slice('user:'.length);
+      const p = state.presets.find((x) => x.name === key);
+      if (p) fillPresetConds(p.conditions || []);
+      if (p && p.desc) setStatus('已套用预设「' + p.name + '」：' + p.desc, 'ok');
+      else if (p) setStatus('已套用预设「' + p.name + '」', 'ok');
     }
+    syncRangeInputs();
+    syncExtraFilterOps();
     buildSQL();
+  }
+
+  /* ---------------- 用户自定义预设（保存在本地 ~/.mikutools/sql_presets.json） ---------------- */
+  // 渲染预设区里的用户自定义预设单选项（含编辑/删除按钮）
+  function renderUserPresets() {
+    const box = $('presetUserList');
+    if (!box) return;
+    box.innerHTML = '';
+    state.presets.forEach((p, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'preset-user';
+      const row = document.createElement('div');
+      row.className = 'chk';
+
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'fPreset';
+      radio.value = 'user:' + p.name;
+      radio.id = 'fPresetUser_' + idx;
+      if (state.activePreset === radio.value) radio.checked = true;
+      radio.addEventListener('change', () => {
+        if (radio.checked) {
+          state.activePreset = radio.value;
+          applyPreset(radio.value);
+        }
+      });
+
+      const label = document.createElement('label');
+      label.htmlFor = radio.id;
+      label.className = 'preset-user-main';
+      label.textContent = p.name;
+      const sm = document.createElement('small');
+      const pieces = (p.conditions || []).map((c) => {
+        const op = c.op === 'range' ? '范围' : (c.op === 'like' ? '包含' : c.op);
+        return c.field + ' ' + op + ' ' + (c.value || '') + (c.value2 ? ' ~ ' + c.value2 : '');
+      });
+      sm.textContent = p.desc ? p.desc + '（' + pieces.join('；') + '）' : pieces.join('；');
+      label.appendChild(sm);
+
+      const ops = document.createElement('div');
+      ops.className = 'preset-op';
+      const btnEdit = document.createElement('button');
+      btnEdit.className = 'ghost';
+      btnEdit.type = 'button';
+      btnEdit.textContent = '编辑';
+      btnEdit.title = '修改该预设';
+      btnEdit.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openPresetModal(p);
+      });
+      const btnDel = document.createElement('button');
+      btnDel.className = 'ghost del';
+      btnDel.type = 'button';
+      btnDel.textContent = '删除';
+      btnDel.title = '删除该预设';
+      btnDel.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!confirm('确定删除预设「' + p.name + '」？')) return;
+        try {
+          const r = await postJSON('/api/v1/presets/delete', { name: p.name });
+          state.presets = r.presets || [];
+          if (state.activePreset === 'user:' + p.name) {
+            state.activePreset = '';
+            $('fPresetNone').checked = true;
+            clearPresetFill();
+          }
+          renderUserPresets();
+          buildSQL();
+          setStatus('已删除预设「' + p.name + '」', 'ok');
+        } catch (err) {
+          setStatus('删除失败: ' + err.message, 'err');
+        }
+      });
+
+      ops.appendChild(btnEdit);
+      ops.appendChild(btnDel);
+
+      row.appendChild(radio);
+      row.appendChild(label);
+      row.appendChild(ops);
+      wrap.appendChild(row);
+      box.appendChild(wrap);
+    });
+  }
+
+  async function loadUserPresets() {
+    try {
+      const data = await getJSON('/api/v1/presets');
+      state.presets = data.presets || [];
+      if ($('presetDirHint')) $('presetDirHint').textContent = '保存目录: ' + (data.dir || '');
+      renderUserPresets();
+    } catch (e) {
+      state.presets = [];
+      renderUserPresets();
+    }
+  }
+
+  /* ---- 预设编辑弹窗 ---- */
+  const PRESET_OP_LABELS = [
+    { value: '=', label: '等于 (=)' },
+    { value: '!=', label: '不等于 (!=)' },
+    { value: 'in', label: '包含于 in' },
+    { value: 'not in', label: '不包含于 not in' },
+    { value: 'like', label: '包含 like' },
+    { value: 'not like', label: '不包含 not like' },
+    { value: 'range', label: '范围 (>= ~ <=)' },
+  ];
+
+  function syncPresetFieldList() {
+    const dl = $('presetFieldList');
+    if (!dl) return;
+    dl.innerHTML = '';
+    const names = state.columns.map((c) => c.name);
+    if (hasRemoteAddrColumn()) PINNED_EXTRA.forEach((n) => names.push(n));
+    names.forEach((n) => {
+      if (!n) return;
+      const opt = document.createElement('option');
+      opt.value = n;
+      dl.appendChild(opt);
+    });
+  }
+
+  function addPresetCondRow(cond) {
+    const list = $('presetCondList');
+    if (!list) return;
+    const row = document.createElement('div');
+    row.className = 'preset-cond-row';
+
+    const fieldBox = document.createElement('div');
+    fieldBox.className = 'pc-field';
+    fieldBox.innerHTML = '<label class="fl">字段</label>';
+    const fieldIn = document.createElement('input');
+    fieldIn.type = 'text';
+    fieldIn.className = 'pc-field-in';
+    fieldIn.setAttribute('list', 'presetFieldList');
+    fieldIn.placeholder = '字段名';
+    fieldIn.autocomplete = 'off';
+    fieldIn.value = (cond && cond.field) || '';
+    fieldBox.appendChild(fieldIn);
+
+    const opBox = document.createElement('div');
+    opBox.className = 'pc-op';
+    opBox.innerHTML = '<label class="fl">比较</label>';
+    const opSel = document.createElement('select');
+    opSel.className = 'pc-op-sel';
+    PRESET_OP_LABELS.forEach((o) => {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      opSel.appendChild(opt);
+    });
+    opSel.value = (cond && cond.op) || '=';
+    opBox.appendChild(opSel);
+
+    const valBox = document.createElement('div');
+    valBox.className = 'pc-val';
+    valBox.innerHTML = '<label class="fl">值</label>';
+    const valIn = document.createElement('input');
+    valIn.type = 'text';
+    valIn.className = 'pc-val-in';
+    valIn.placeholder = '多值用逗号分隔';
+    valIn.autocomplete = 'off';
+    valIn.value = (cond && cond.value) || '';
+    valBox.appendChild(valIn);
+
+    const val2Box = document.createElement('div');
+    val2Box.className = 'pc-val2';
+    val2Box.innerHTML = '<label class="fl">结束值</label>';
+    const val2In = document.createElement('input');
+    val2In.type = 'text';
+    val2In.className = 'pc-val2-in';
+    val2In.placeholder = '仅范围使用';
+    val2In.autocomplete = 'off';
+    val2In.value = (cond && cond.value2) || '';
+    val2In.disabled = opSel.value !== 'range';
+    val2Box.appendChild(val2In);
+
+    const delBox = document.createElement('div');
+    delBox.className = 'pc-del';
+    const delBtn = document.createElement('button');
+    delBtn.className = 'ghost';
+    delBtn.type = 'button';
+    delBtn.textContent = '×';
+    delBtn.title = '删除该条件';
+    delBtn.addEventListener('click', () => {
+      row.remove();
+      if (!presetCondRows().length) addPresetCondRow(null);
+    });
+    delBox.appendChild(delBtn);
+
+    opSel.addEventListener('change', () => {
+      val2In.disabled = opSel.value !== 'range';
+      if (val2In.disabled) val2In.value = '';
+    });
+
+    row.appendChild(fieldBox);
+    row.appendChild(opBox);
+    row.appendChild(valBox);
+    row.appendChild(val2Box);
+    row.appendChild(delBox);
+    list.appendChild(row);
+  }
+
+  function presetCondRows() {
+    return Array.from(document.querySelectorAll('#presetCondList .preset-cond-row'));
+  }
+
+  // editingPresetName：正在编辑的预设原名（为空表示新增）
+  let editingPresetName = '';
+
+  function openPresetModal(preset) {
+    editingPresetName = preset ? preset.name : '';
+    $('presetModalTitle').textContent = preset ? '编辑预设：' + preset.name : '添加预设';
+    $('presetName').value = preset ? preset.name : '';
+    $('presetDesc').value = (preset && preset.desc) || '';
+    $('presetCondList').innerHTML = '';
+    $('presetModalStatus').textContent = '';
+    syncPresetFieldList();
+    const conds = (preset && preset.conditions) || [];
+    if (conds.length) conds.forEach((c) => addPresetCondRow(c));
+    else addPresetCondRow(null);
+    $('presetModal').classList.add('show');
+    setTimeout(() => $('presetName').focus(), 30);
+  }
+
+  function closePresetModal() {
+    $('presetModal').classList.remove('show');
+    editingPresetName = '';
+  }
+
+  async function savePreset() {
+    const name = $('presetName').value.trim();
+    if (!name) {
+      $('presetModalStatus').textContent = '请填写预设名称';
+      $('presetModalStatus').className = 'status err';
+      return;
+    }
+    const conditions = [];
+    presetCondRows().forEach((row) => {
+      const field = row.querySelector('.pc-field-in').value.trim();
+      if (!field) return;
+      const op = row.querySelector('.pc-op-sel').value;
+      const value = row.querySelector('.pc-val-in').value.trim();
+      const value2 = row.querySelector('.pc-val2-in').value.trim();
+      if (op === 'range' ? (!value && !value2) : !value) return;
+      conditions.push({ field, op, value, value2 });
+    });
+    if (!conditions.length) {
+      $('presetModalStatus').textContent = '至少配置一条有效条件（字段 + 值）';
+      $('presetModalStatus').className = 'status err';
+      return;
+    }
+    const body = {
+      name,
+      desc: $('presetDesc').value.trim(),
+      conditions,
+      old_name: editingPresetName || '',
+    };
+    try {
+      const r = await postJSON('/api/v1/presets', body);
+      state.presets = r.presets || [];
+      if ($('presetDirHint')) $('presetDirHint').textContent = '保存目录: ' + (r.dir || '');
+      closePresetModal();
+      renderUserPresets();
+      // 保存后自动套用刚保存的预设
+      state.activePreset = 'user:' + name;
+      const idx = state.presets.findIndex((x) => x.name === name);
+      const radio = idx >= 0 ? document.getElementById('fPresetUser_' + idx) : null;
+      if (radio) radio.checked = true;
+      applyPreset('user:' + name);
+      setStatus('预设「' + name + '」已保存', 'ok');
+    } catch (err) {
+      $('presetModalStatus').textContent = '保存失败: ' + err.message;
+      $('presetModalStatus').className = 'status err';
+    }
   }
 
   /* ---------------- 执行查询 ---------------- */
@@ -2848,6 +3405,7 @@
     // 预设「排查回源」：type = puller + customersource = true
     const preset = document.querySelector('input[name="fPreset"][value="origin"]');
     if (preset) preset.checked = true;
+    state.activePreset = 'origin';
     applyPreset('origin');
     buildSQL();
     return true;
@@ -2918,8 +3476,21 @@
     // 预设模式：选中后自动填充对应筛选条件
     document.querySelectorAll('input[name="fPreset"]').forEach((el) => {
       el.addEventListener('change', () => {
-        if (el.checked) applyPreset(el.value);
+        if (el.checked) {
+          state.activePreset = el.value;
+          applyPreset(el.value);
+        }
       });
+    });
+
+    // 用户自定义预设：添加 / 编辑弹窗
+    $('btnAddPreset').addEventListener('click', () => openPresetModal(null));
+    $('btnAddPresetCond').addEventListener('click', () => addPresetCondRow(null));
+    $('btnClosePresetModal').addEventListener('click', closePresetModal);
+    $('btnCancelPreset').addEventListener('click', closePresetModal);
+    $('btnSavePreset').addEventListener('click', savePreset);
+    $('presetModal').addEventListener('click', (e) => {
+      if (e.target === $('presetModal')) closePresetModal();
     });
 
     // 切换 trino 集群：重置数据源为集群默认值后重新加载
@@ -3336,6 +3907,8 @@
     syncCountMode();
     // 预置一条空白追加筛选行，避免用户不知道可以自己加条件
     if ($('extraFilterList') && !extraFilterRows().length) addExtraFilterRow();
+    // 用户自定义预设：主窗口启动即加载并渲染到预设区
+    loadUserPresets();
     // 「获取原始日志」新标签：先把数据源切到 hive.kodofs2，再加载目录/表
     const rawlog = readRawLogParams();
     if (rawlog) {
