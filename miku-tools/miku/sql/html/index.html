@@ -20,6 +20,10 @@
   (function () {
     var embedded = false;
     try { embedded = (window.self !== window.top); } catch (e) { embedded = true; }
+    if (/[?&]chart=1(?:[&#]|$)/.test(location.search)) {
+      document.documentElement.classList.add('chart-root');
+      return;
+    }
     if (embedded || /[?&]embed=1(?:[&#]|$)/.test(location.search)) return;
     document.documentElement.classList.add('tab-root');
   })();
@@ -104,8 +108,9 @@
   }
   .preset-box .preset-user .preset-op button.del { color: #d9534f; border-color: #e8b9b7; }
   .preset-box .preset-user .preset-op button.del:hover { background: #fdf2f1; }
-  .preset-box .preset-actions { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #d9e6f7; }
+  .preset-box .preset-actions { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #d9e6f7; display: flex; flex-direction: column; gap: 6px; }
   .preset-box .preset-actions button { width: 100%; padding: 4px 10px; font-size: 12px; }
+  .preset-box .preset-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
   .preset-cond-list { margin-bottom: 6px; }
   /* 条件行：字段 + 比较 + 值 + 结束值 + 删除；窄屏自动换行 */
   .preset-cond-row {
@@ -411,6 +416,35 @@
   html.mobile .tab { padding: 8px 10px; font-size: 14px; }
   html.mobile .tab .tab-title { max-width: 120px; }
   html.mobile .tab-new { padding: 8px 12px; font-size: 14px; }
+
+  /* 图表展示：纵坐标多选 */
+  .chart-ycols { max-height: 140px; }
+  /* 图表标签页（chart=1）：只渲染图表，隐藏查询界面 */
+  #chartShell { display: none; }
+  html.chart-root #chartShell {
+    display: flex; flex-direction: column; flex: 1; min-height: 0;
+    padding: 12px 16px 16px; background: #fff;
+  }
+  html.chart-root body {
+    height: 100vh; padding: 0; overflow: hidden;
+    display: flex; flex-direction: column; background: #fff;
+  }
+  html.chart-root > body > h1,
+  html.chart-root > body > .layout,
+  html.chart-root > body > .modal,
+  html.chart-root > body > .col-pop,
+  html.chart-root #tabShell { display: none !important; }
+  html.tab-root #chartShell { display: none !important; }
+  .chart-head {
+    display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+    margin-bottom: 8px; flex: 0 0 auto;
+  }
+  .chart-head h1 { margin: 0; font-size: 18px; }
+  #chartBox { flex: 1; min-height: 0; position: relative; }
+  #chartBox .chart-dom { width: 100%; height: 100%; min-height: 420px; }
+  #chartBox .chart-table-wrap {
+    height: 100%; overflow: auto; border: 1px solid #eee; border-radius: 4px;
+  }
 </style>
 </head>
 <body>
@@ -422,6 +456,15 @@
             title="新建一个查询标签（每个标签是一份独立的查询页面）">＋ 新建查询</button>
   </div>
   <div class="frames" id="tabFrames"></div>
+</div>
+
+<!-- 图表标签页（仅 chart=1 时展示） -->
+<div id="chartShell">
+  <div class="chart-head">
+    <h1>MIKU <span>图表</span></h1>
+    <div class="status" id="chartPageTitle"></div>
+  </div>
+  <div id="chartBox"><div class="cols-empty" style="padding:24px">加载图表中...</div></div>
 </div>
 
 <h1>MIKU <span>SQL</span> 查询</h1>
@@ -532,6 +575,7 @@
       <div class="chk preset-builtin"><input type="radio" name="fPreset" id="fPresetOrigin" value="origin"><label for="fPresetOrigin">排查回源 <small>type = puller、勾选回源请求</small></label></div>
       <div id="presetUserList"></div>
       <div class="preset-actions">
+        <button class="ghost" id="btnSaveCurrentPreset" type="button" title="把当前筛选、排序、分组、优先字段、排除字段保存为自定义预设">保存当前为预设</button>
         <button class="ghost" id="btnAddPreset" type="button" title="添加一个自定义预设（字段 + 比较 + 值，可多条）">＋ 添加预设</button>
       </div>
     </div>
@@ -775,6 +819,9 @@
       </div>
       <div id="aggBody" style="display:none">
         <div class="row">
+          <div class="chk"><input type="checkbox" id="fAggMinute"><label for="fAggMinute" title="SELECT / GROUP BY 追加 date_trunc('minute', from_unixtime(cts) at time zone 'Asia/Shanghai') AS ts_m">group by minute</label></div>
+        </div>
+        <div class="row">
           <div>
             <label class="fl">分组字段（多值用逗号分隔，支持 expr AS 别名）</label>
             <input type="text" id="fAggGroup" list="aggGroupList" placeholder="如 remote-region,type">
@@ -815,6 +862,66 @@
       </div>
       </div><!-- /#aggCollapse -->
     </div><!-- /#aggPanel -->
+
+    <!-- 图表展示：查询成功后按所选类型开新标签渲染 echarts / 表格 -->
+    <div id="chartPanel">
+      <div class="section-title collapsible" data-target="chartCollapse">
+        <span class="caret">▶</span><span>图表展示</span>
+      </div>
+      <div class="section-body collapsed" id="chartCollapse">
+        <div class="row">
+          <div class="chk"><input type="checkbox" id="fChartOn"><label for="fChartOn" title="勾选后，SQL 查询成功会自动打开新标签展示图表">启用图表展示</label></div>
+        </div>
+        <div id="chartBody" style="display:none">
+          <div class="row">
+            <div>
+              <label class="fl">选择展示图表类型</label>
+              <select id="fChartType">
+                <option value="line" selected>折线图</option>
+                <option value="pie">饼图</option>
+                <option value="table">表格</option>
+              </select>
+            </div>
+          </div>
+          <div id="chartLineOpts">
+            <div class="row">
+              <div>
+                <label class="fl">横坐标字段</label>
+                <select id="fChartX"></select>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:4px">
+              <div>
+                <label class="fl">纵坐标字段（可多选）</label>
+                <div class="cols chart-ycols" id="chartYCols"><div class="cols-empty">暂无字段</div></div>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <label class="fl">dimension 字段（按取值拆成多条折线，共用横坐标）</label>
+                <select id="fChartDim"></select>
+              </div>
+            </div>
+          </div>
+          <div id="chartPieOpts" style="display:none">
+            <div class="row">
+              <div>
+                <label class="fl">名称字段</label>
+                <select id="fChartPieName"></select>
+              </div>
+              <div>
+                <label class="fl">数值字段</label>
+                <select id="fChartPieValue"></select>
+              </div>
+            </div>
+          </div>
+          <div id="chartTableHint" class="status" style="display:none">表格使用 SQL 查询返回的全部字段</div>
+          <div class="row">
+            <div class="status" id="chartHint"></div>
+          </div>
+        </div>
+      </div>
+    </div><!-- /#chartPanel -->
 
     <div class="row">
       <div>
@@ -904,8 +1011,8 @@
       <button class="modal-close" id="btnClosePresetModal" type="button">&times;</button>
     </div>
     <div class="preset-modal-hint">
-      预设只负责把下面这些筛选条件填好，时间/流/bucket 等其余条件由主界面自行补充。
-      条件之间是「并且(AND)」关系。
+      自定义模式下可把当前筛选、排序、分组、优先字段、排除字段一起存成预设。
+      筛选条件之间是「并且(AND)」关系。
     </div>
     <div class="row">
       <div>
@@ -927,6 +1034,7 @@
         <button class="ghost" id="btnAddPresetCond" type="button" style="width:100%">＋ 添加条件</button>
       </div>
     </div>
+    <div class="status" id="presetExtrasHint" style="margin-top:8px;color:#666"></div>
     <div class="status" id="presetModalStatus" style="margin-top:8px"></div>
     <div class="preset-modal-foot">
       <span class="status" id="presetDirHint" style="font-size:11px;color:#999"></span>
@@ -965,6 +1073,10 @@
     setupTabShell();
     return;
   }
+  if (document.documentElement.classList.contains('chart-root')) {
+    setupChartPage();
+    return;
+  }
 
   const DEFAULT_EXCLUDED = ['version', 'hitinfo', 'httpreferer', 'httplocation', 'latency'];
 
@@ -997,6 +1109,7 @@
     presetFields: [],   // 预设回填到专用输入框的字段名，切预设时据此清理
     presetPrev: {},     // 预设写入前专用输入框的原值，切回自定义时还原
     presetRows: [],     // 预设回填到追加筛选的行，切预设时据此清理
+    presetExtrasPrev: null, // 套用预设前的排序/分组/优先/排除，切回自定义时还原
   };
 
   /* ---------------- 基础请求 ---------------- */
@@ -1257,6 +1370,7 @@
     if ($('presetFieldList')) syncPresetFieldList();
     renderColumns();
     renderExcludeColumns();
+    reapplyActiveUserPresetExtras();
     buildSQL();
   }
 
@@ -1975,11 +2089,29 @@
     $('sqlBox').value = lines.join('\n');
   }
 
+  // 按分钟截断：hy 表用 cts，miku 宽表用 ts（纳秒）。表达式与 qos/chart_mgr.go 一致。
+  const MINUTE_ALIAS = 'ts_m';
+  const MINUTE_TRUNC_CTS = "date_trunc('minute', from_unixtime(cts) at time zone 'Asia/Shanghai')";
+  const MINUTE_TRUNC_TS = "date_trunc('minute', from_unixtime(ts/1000000000) at time zone 'Asia/Shanghai')";
+
+  function minuteTruncExpr() {
+    const names = currentColumnNames($('table').value);
+    if (names && names.has('cts')) return MINUTE_TRUNC_CTS;
+    if (names && names.has('ts')) return MINUTE_TRUNC_TS;
+    return MINUTE_TRUNC_CTS;
+  }
+
+  function aggMinuteOn() {
+    return !!( $('fAggMinute') && $('fAggMinute').checked );
+  }
+
   // 聚合模式下：分组 + 计数 + 可选百分比的 SQL
   function buildAggSQL(catalog, schema, table) {
     const groups = parseGroupFields();
     const agg = aggExpression();
     const wantPercent = $('fAggPercent').checked && agg.percentable;
+    const minuteOn = aggMinuteOn();
+    const minuteExpr = minuteTruncExpr();
 
     const parts = [];
     if (catalog) parts.push(ident(catalog));
@@ -1990,8 +2122,8 @@
     const hints = [];
 
     const lines = [];
-    // 无分组字段时退化为整体汇总（不加 GROUP BY，百分比无意义）
-    if (!groups.length) {
+    // 无分组字段且未按分钟：退化为整体汇总（不加 GROUP BY，百分比无意义）
+    if (!groups.length && !minuteOn) {
       lines.push('-- 未填分组字段：仅输出整体汇总');
       lines.push('SELECT ' + agg.expr + ' AS ' + ident(agg.alias));
       lines.push('FROM ' + parts.join('.'));
@@ -2004,8 +2136,11 @@
       return;
     }
 
+    const innerSelects = groups.map((g) => g.expr + ' AS ' + ident(g.alias));
+    if (minuteOn) innerSelects.push(minuteExpr + ' AS ' + ident(MINUTE_ALIAS));
+
     lines.push('WITH data AS (');
-    lines.push('  SELECT ' + groups.map((g) => g.expr + ' AS ' + ident(g.alias)).join(', '));
+    lines.push('  SELECT ' + innerSelects.join(', '));
     lines.push('  FROM ' + parts.join('.'));
     if (conds.length) {
       lines.push('  WHERE 1 = 1');
@@ -2013,7 +2148,10 @@
     }
     lines.push(')');
 
-    const outer = groups.map((g) => ident(g.alias));
+    const groupAliases = groups.map((g) => ident(g.alias));
+    if (minuteOn) groupAliases.push(ident(MINUTE_ALIAS));
+
+    const outer = groupAliases.slice();
     outer.push(agg.expr + ' AS ' + ident(agg.alias));
     if (wantPercent) {
       outer.push('ROUND(' + agg.expr + ' * 100.0 / NULLIF(SUM(' + agg.expr + ') OVER (), 0), 2)'
@@ -2022,15 +2160,19 @@
     lines.push('SELECT');
     outer.forEach((o, i) => lines.push('  ' + o + (i < outer.length - 1 ? ',' : '')));
     lines.push('FROM data');
-    lines.push('GROUP BY ' + groups.map((g) => ident(g.alias)).join(', '));
+    lines.push('GROUP BY ' + groupAliases.join(', '));
 
     const orderBy = $('fOrderBy').value.trim();
     const dir = $('fOrderDir').value;
-    // 外层只能引用分组别名/聚合别名/percentage，无效的排序字段会让 Trino 报错
+    // 外层只能引用分组别名/分钟别名/聚合别名/percentage，无效的排序字段会让 Trino 报错
     const outerNames = groups.map((g) => g.alias.toLowerCase())
       .concat([agg.alias.toLowerCase(), 'percentage']);
+    if (minuteOn) outerNames.push(MINUTE_ALIAS);
     if (orderBy && outerNames.indexOf(orderBy.replace(/^"|"$/g, '').toLowerCase()) >= 0) {
       lines.push('ORDER BY ' + orderBy + (dir ? ' ' + dir : ''));
+    } else if (minuteOn) {
+      if (orderBy) hints.push('排序字段 ' + orderBy + ' 不在聚合结果中，已改为按分钟升序');
+      lines.push('ORDER BY ' + ident(MINUTE_ALIAS) + ', ' + ident(agg.alias) + ' DESC');
     } else {
       if (orderBy) hints.push('排序字段 ' + orderBy + ' 不在聚合结果中，已改为按聚合值降序');
       lines.push('ORDER BY ' + ident(agg.alias) + ' DESC');
@@ -2060,10 +2202,11 @@
   // 只禁用、不清空勾选：切回明细模式时用户原有的配置（分组字段、流提取等）原样保留。
   function syncCountMode() {
     const on = isCountMode();
-    ['fAggOn', 'fExtractStream', 'fTimeSelect'].forEach((id) => {
+    ['fAggOn', 'fExtractStream', 'fTimeSelect', 'fChartOn'].forEach((id) => {
       if ($(id)) $(id).disabled = on;
     });
     if ($('aggPanel')) $('aggPanel').style.opacity = on ? '0.55' : '';
+    if ($('chartPanel')) $('chartPanel').style.opacity = on ? '0.55' : '';
     ['fOrderBy', 'fOrderDir', 'fLimit'].forEach((id) => {
       if ($(id)) $(id).disabled = on;
     });
@@ -2101,6 +2244,232 @@
       opt.value = c.name;
       cl.appendChild(opt);
     });
+    syncChartInputs();
+  }
+
+  /* ---------------- 图表展示 ---------------- */
+  function chartEnabled() {
+    return !!( $('fChartOn') && $('fChartOn').checked );
+  }
+
+  function predictedChartColumns() {
+    if (state.result && state.result.columns && state.result.columns.length) {
+      return state.result.columns.slice();
+    }
+    if ($('fAggOn') && $('fAggOn').checked) {
+      const groups = parseGroupFields();
+      const names = groups.map((g) => g.alias);
+      if (aggMinuteOn()) names.push(MINUTE_ALIAS);
+      const agg = aggExpression();
+      names.push(agg.alias);
+      if ($('fAggPercent') && $('fAggPercent').checked && agg.percentable) names.push('percentage');
+      return names.filter(Boolean);
+    }
+    const names = state.columns.map((c) => c.name).filter(Boolean);
+    if ($('fTimeSelect') && $('fTimeSelect').checked && names.indexOf('time') < 0) {
+      names.unshift('time');
+    }
+    PINNED_EXTRA.forEach((n) => {
+      const el = n === 'remote-isp' ? $('fRemoteIsp') : $('fRemoteRegion');
+      if (el && el.checked && names.indexOf(n) < 0) names.push(n);
+    });
+    return names;
+  }
+
+  function fillSelect(sel, names, preferred) {
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    names.forEach((n) => {
+      const opt = document.createElement('option');
+      opt.value = n;
+      opt.textContent = n;
+      sel.appendChild(opt);
+    });
+    if (prev && names.indexOf(prev) >= 0) sel.value = prev;
+    else if (preferred && names.indexOf(preferred) >= 0) sel.value = preferred;
+    else if (names.length) sel.value = names[0];
+  }
+
+  function fillDimSelect(sel, names, preferred) {
+    if (!sel) return;
+    const hadOptions = sel.options.length > 0;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = '无';
+    sel.appendChild(empty);
+    names.forEach((n) => {
+      const opt = document.createElement('option');
+      opt.value = n;
+      opt.textContent = n;
+      sel.appendChild(opt);
+    });
+    if (hadOptions && (prev === '' || names.indexOf(prev) >= 0)) sel.value = prev;
+    else if (preferred && names.indexOf(preferred) >= 0) sel.value = preferred;
+    else sel.value = '';
+  }
+
+  function preferredDimField(names, xField) {
+    if ($('fAggOn') && $('fAggOn').checked) {
+      const hit = parseGroupFields().map((g) => g.alias)
+        .find((a) => a && a !== xField && names.indexOf(a) >= 0);
+      if (hit) return hit;
+    }
+    return '';
+  }
+
+  function preferredXField(names) {
+    const lower = names.map((n) => (n || '').toLowerCase());
+    const hit = (want) => {
+      const i = lower.indexOf(want);
+      return i >= 0 ? names[i] : '';
+    };
+    return hit('ts_m') || hit('time') || hit('ts') || hit('cts') || names[0] || '';
+  }
+
+  function preferredYFields(names, xField) {
+    const rest = names.filter((n) => n !== xField);
+    const lower = rest.map((n) => (n || '').toLowerCase());
+    const pick = [];
+    ['percentage', 'cnt', 'count'].forEach((want) => {
+      const i = lower.indexOf(want);
+      if (i >= 0) pick.push(rest[i]);
+    });
+    rest.forEach((n) => {
+      if (/^(cnt|count|sum_|avg_|min_|max_|percentage)/i.test(n) && pick.indexOf(n) < 0) {
+        pick.push(n);
+      }
+    });
+    return pick.length ? pick : rest.slice(0, 1);
+  }
+
+  function preferredPieName(names) {
+    const lower = names.map((n) => (n || '').toLowerCase());
+    if (lower.indexOf('ts_m') >= 0 && names.length > 1) {
+      return names.find((n) => (n || '').toLowerCase() !== 'ts_m') || names[0];
+    }
+    return names[0] || '';
+  }
+
+  function preferredPieValue(names, nameField) {
+    const rest = names.filter((n) => n !== nameField);
+    const lower = rest.map((n) => (n || '').toLowerCase());
+    const hit = (want) => {
+      const i = lower.indexOf(want);
+      return i >= 0 ? rest[i] : '';
+    };
+    return hit('cnt') || hit('percentage') || hit('count') || rest[0] || names[0] || '';
+  }
+
+  function renderChartYCols(names, xField, dimField) {
+    const box = $('chartYCols');
+    if (!box) return;
+    const prev = new Set(Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map((el) => el.value));
+    box.innerHTML = '';
+    const yNames = names.filter((n) => n !== xField && n !== dimField);
+    if (!yNames.length) {
+      box.innerHTML = '<div class="cols-empty">暂无可用纵坐标字段</div>';
+      return;
+    }
+    const preferred = preferredYFields(names, xField).filter((n) => n !== dimField);
+    yNames.forEach((n) => {
+      const row = document.createElement('div');
+      row.className = 'chk';
+      const id = 'fChartY_' + n.replace(/[^A-Za-z0-9_]/g, '_');
+      const checked = prev.size ? prev.has(n) : preferred.indexOf(n) >= 0;
+      row.innerHTML = '<input type="checkbox" id="' + id + '" value="' + n.replace(/"/g, '&quot;') + '"'
+        + (checked ? ' checked' : '') + '>'
+        + '<label for="' + id + '">' + n + '</label>';
+      box.appendChild(row);
+    });
+  }
+
+  function syncChartTypeOpts() {
+    const type = ($('fChartType') && $('fChartType').value) || 'line';
+    if ($('chartLineOpts')) $('chartLineOpts').style.display = type === 'line' ? '' : 'none';
+    if ($('chartPieOpts')) $('chartPieOpts').style.display = type === 'pie' ? '' : 'none';
+    if ($('chartTableHint')) $('chartTableHint').style.display = type === 'table' ? '' : 'none';
+  }
+
+  function syncChartInputs() {
+    if (!$('chartBody')) return;
+    const on = chartEnabled();
+    $('chartBody').style.display = on ? '' : 'none';
+    syncChartTypeOpts();
+    const names = predictedChartColumns();
+    const xPref = preferredXField(names);
+    fillSelect($('fChartX'), names, xPref);
+    const xField = ($('fChartX') && $('fChartX').value) || xPref;
+    const dimNames = names.filter((n) => n !== xField);
+    fillDimSelect($('fChartDim'), dimNames, preferredDimField(dimNames, xField));
+    const dimField = ($('fChartDim') && $('fChartDim').value) || '';
+    renderChartYCols(names, xField, dimField);
+    const pieName = preferredPieName(names);
+    fillSelect($('fChartPieName'), names, pieName);
+    fillSelect($('fChartPieValue'), names, preferredPieValue(names, ($('fChartPieName') && $('fChartPieName').value) || pieName));
+    const hint = $('chartHint');
+    if (hint) {
+      const type = ($('fChartType') && $('fChartType').value) || 'line';
+      hint.textContent = (type === 'line' && dimField)
+        ? '按 ' + dimField + ' 的不同取值拆成多条折线，共用横坐标 ' + (xField || '')
+        : '';
+    }
+  }
+
+  function selectedYFields() {
+    return Array.from(document.querySelectorAll('#chartYCols input[type=checkbox]:checked'))
+      .map((el) => el.value).filter(Boolean);
+  }
+
+  function chartTitle(type) {
+    const label = type === 'pie' ? '饼图' : (type === 'table' ? '表格' : '折线图');
+    const table = ($('table') && $('table').value) || 'query';
+    return label + ' · ' + table;
+  }
+
+  function openChartTab(result) {
+    if (!chartEnabled() || !result) return;
+    const type = ($('fChartType') && $('fChartType').value) || 'line';
+    const cols = result.columns || [];
+    const rows = result.rows || [];
+    if (!cols.length) return;
+    const payload = {
+      type: type,
+      title: chartTitle(type),
+      columns: cols,
+      rows: rows,
+      xField: ($('fChartX') && $('fChartX').value) || '',
+      yFields: selectedYFields(),
+      dimField: ($('fChartDim') && $('fChartDim').value) || '',
+      pieName: ($('fChartPieName') && $('fChartPieName').value) || '',
+      pieValue: ($('fChartPieValue') && $('fChartPieValue').value) || '',
+    };
+    if (type === 'line') {
+      if (!payload.xField || cols.indexOf(payload.xField) < 0) payload.xField = preferredXField(cols) || cols[0];
+      if (!payload.dimField || cols.indexOf(payload.dimField) < 0 || payload.dimField === payload.xField) {
+        payload.dimField = '';
+      }
+      payload.yFields = payload.yFields.filter((n) => cols.indexOf(n) >= 0 && n !== payload.xField && n !== payload.dimField);
+      if (!payload.yFields.length) {
+        payload.yFields = preferredYFields(cols, payload.xField).filter((n) => n !== payload.dimField);
+      }
+    }
+    if (type === 'pie') {
+      if (!payload.pieName || cols.indexOf(payload.pieName) < 0) payload.pieName = preferredPieName(cols);
+      if (!payload.pieValue || cols.indexOf(payload.pieValue) < 0) {
+        payload.pieValue = preferredPieValue(cols, payload.pieName);
+      }
+    }
+    const params = { chart: '1', title: payload.title };
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'miku:new-tab', params: params, chartPayload: payload }, '*');
+      return;
+    }
+    const id = 'c' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    try { sessionStorage.setItem('miku-chart-' + id, JSON.stringify(payload)); } catch (e) { /* ignore */ }
+    window.open(location.pathname + '?chart=1&chartId=' + encodeURIComponent(id), '_blank');
   }
 
   /* ---------------- 输出模式：明细 / 仅计数 ---------------- */
@@ -2260,7 +2629,9 @@
   // 记下某个输入框在预设写入前的值，供切回「自定义」时还原
   function rememberField(id) {
     if (!id || !$(id)) return;
-    if (!state.presetPrev[id]) state.presetPrev[id] = $(id).value;
+    if (state.presetPrev[id] !== undefined) return;
+    const el = $(id);
+    state.presetPrev[id] = el.type === 'checkbox' ? el.checked : el.value;
   }
 
   // 把一条预设条件写进左侧专用输入框
@@ -2275,7 +2646,10 @@
   // 只动本次预设写过的字段，用户手动填的其它条件保持不变。
   function clearPresetFill() {
     Object.keys(state.presetPrev || {}).forEach((id) => {
-      if ($(id)) $(id).value = state.presetPrev[id];
+      const el = $(id);
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = !!state.presetPrev[id];
+      else el.value = state.presetPrev[id];
     });
     state.presetPrev = {};
     state.presetFields = [];
@@ -2298,6 +2672,13 @@
       const key = field.toLowerCase();
       const op = String(c.op || '=').trim().toLowerCase();
       const value = c.value == null ? '' : String(c.value).trim();
+      if (key === 'customersource') {
+        if ($('fCustomerSource')) {
+          rememberField('fCustomerSource');
+          $('fCustomerSource').checked = /^(true|1|yes)$/i.test(value);
+        }
+        return;
+      }
       const spec = specs[key];
       if (spec && (spec.ops || []).indexOf(op) >= 0 && value) {
         writePresetField(spec, value, { op, value2: c.value2 == null ? '' : String(c.value2).trim() });
@@ -2324,21 +2705,236 @@
     });
   }
 
+  function collectDedicatedConds() {
+    const out = [];
+    const specs = presetFieldSpecs();
+    Object.keys(specs).forEach((field) => {
+      const spec = specs[field];
+      const id = (spec.fields || [])[0];
+      if (!id || !$(id)) return;
+      const value = $(id).value.trim();
+      let op = '=';
+      let value2 = '';
+      if (spec.opSel && $(spec.opSel)) op = $(spec.opSel).value || '=';
+      if (spec.modeSel && $(spec.modeSel)) {
+        op = $(spec.modeSel).value === 'range' ? 'range' : '=';
+      }
+      if ((spec.ops || []).length === 1 && spec.ops[0] === 'like') op = 'like';
+      if (spec.endField && $(spec.endField)) value2 = $(spec.endField).value.trim();
+      if (!value && !value2) return;
+      out.push({ field: field, op: op, value: value, value2: value2 });
+    });
+    if (!currentIsNarrow() && $('fCustomerSource') && $('fCustomerSource').checked) {
+      out.push({ field: 'customersource', op: '=', value: 'true', value2: '' });
+    }
+    return out;
+  }
+
+  function collectExtraFilterCondsForPreset() {
+    const out = [];
+    extraFilterRows().forEach((row) => {
+      const fieldEl = row.querySelector('.ef-field');
+      const opEl = row.querySelector('.ef-op');
+      const valEl = row.querySelector('.ef-val');
+      const val2El = row.querySelector('.ef-val2');
+      const field = fieldEl ? fieldEl.value.trim() : '';
+      if (!field) return;
+      const op = opEl ? opEl.value : '=';
+      const value = valEl ? valEl.value.trim() : '';
+      const value2 = val2El ? val2El.value.trim() : '';
+      if (op === 'range' ? (!value && !value2) : !value) return;
+      out.push({ field: field, op: op, value: value, value2: value2 });
+    });
+    return out;
+  }
+
+  function collectCurrentFilterConds() {
+    return collectDedicatedConds().concat(collectExtraFilterCondsForPreset());
+  }
+
+  function collectCurrentPresetExtras() {
+    return {
+      order_by: ($('fOrderBy') && $('fOrderBy').value.trim()) || '',
+      order_dir: ($('fOrderDir') && $('fOrderDir').value) || '',
+      pinned: Array.from(state.checked),
+      excluded: Array.from(state.excluded),
+      agg: {
+        on: !!( $('fAggOn') && $('fAggOn').checked ),
+        minute: !!( $('fAggMinute') && $('fAggMinute').checked ),
+        group: ($('fAggGroup') && $('fAggGroup').value.trim()) || '',
+        func: ($('fAggFunc') && $('fAggFunc').value) || '',
+        field: ($('fAggField') && $('fAggField').value.trim()) || '',
+        alias: ($('fAggAlias') && $('fAggAlias').value.trim()) || '',
+        percent: !!( $('fAggPercent') && $('fAggPercent').checked ),
+      },
+    };
+  }
+
+  function snapshotCurrentExtras() {
+    return {
+      orderBy: ($('fOrderBy') && $('fOrderBy').value) || '',
+      orderDir: ($('fOrderDir') && $('fOrderDir').value) || '',
+      aggOn: !!( $('fAggOn') && $('fAggOn').checked ),
+      aggMinute: !!( $('fAggMinute') && $('fAggMinute').checked ),
+      aggGroup: ($('fAggGroup') && $('fAggGroup').value) || '',
+      aggFunc: ($('fAggFunc') && $('fAggFunc').value) || 'count_star',
+      aggField: ($('fAggField') && $('fAggField').value) || '',
+      aggAlias: ($('fAggAlias') && $('fAggAlias').value) || '',
+      aggPercent: !!( $('fAggPercent') && $('fAggPercent').checked ),
+      pinned: Array.from(state.checked),
+      excluded: Array.from(state.excluded),
+    };
+  }
+
+  function rememberPresetExtras() {
+    if (!state.presetExtrasPrev) state.presetExtrasPrev = snapshotCurrentExtras();
+  }
+
+  function applyExtrasSnapshot(ex) {
+    if (!ex) return;
+    if ($('fOrderBy')) $('fOrderBy').value = ex.orderBy || '';
+    if ($('fOrderDir')) $('fOrderDir').value = ex.orderDir || '';
+    if ($('fAggOn')) $('fAggOn').checked = !!ex.aggOn;
+    if ($('fAggMinute')) $('fAggMinute').checked = !!ex.aggMinute;
+    if ($('fAggGroup')) $('fAggGroup').value = ex.aggGroup || '';
+    if ($('fAggFunc')) $('fAggFunc').value = ex.aggFunc || 'count_star';
+    if ($('fAggField')) $('fAggField').value = ex.aggField || '';
+    if ($('fAggAlias')) $('fAggAlias').value = ex.aggAlias || '';
+    if ($('fAggPercent')) $('fAggPercent').checked = !!ex.aggPercent;
+    state.checked = new Set(ex.pinned || []);
+    state.excluded = new Set(ex.excluded || []);
+    renderColumns();
+    renderExcludeColumns();
+    syncAggInputs();
+  }
+
+  function restorePresetExtras() {
+    const prev = state.presetExtrasPrev;
+    state.presetExtrasPrev = null;
+    if (prev) applyExtrasSnapshot(prev);
+  }
+
+  function applyPinnedList(list) {
+    if (!Array.isArray(list)) return;
+    const nameMap = new Map(state.columns.map((c) => [(c.name || '').toLowerCase(), c.name]));
+    state.checked = new Set();
+    list.forEach((n) => {
+      const key = String(n || '').trim();
+      if (!key) return;
+      if (nameMap.size) {
+        const real = nameMap.get(key.toLowerCase());
+        if (real) state.checked.add(real);
+        else if (isPinnedExtra(key)) state.checked.add(key);
+      } else {
+        state.checked.add(key);
+      }
+    });
+    renderColumns();
+  }
+
+  function applyExcludedList(list) {
+    if (!Array.isArray(list)) return;
+    const names = new Set(state.columns.map((c) => (c.name || '').toLowerCase()));
+    state.excluded = new Set();
+    list.forEach((n) => {
+      const key = String(n || '').trim().toLowerCase();
+      if (!key) return;
+      if (!names.size || names.has(key)) state.excluded.add(key);
+    });
+    renderExcludeColumns();
+  }
+
+  function applyPresetExtrasOverlay(p) {
+    if (!p) return;
+    if (p.order_by) {
+      if ($('fOrderBy')) $('fOrderBy').value = p.order_by;
+      if ($('fOrderDir')) $('fOrderDir').value = p.order_dir || '';
+    }
+    if (p.agg && !currentIsNarrow()) {
+      if ($('fAggOn')) $('fAggOn').checked = !!p.agg.on;
+      if ($('fAggMinute')) $('fAggMinute').checked = !!p.agg.minute;
+      if ($('fAggGroup')) $('fAggGroup').value = p.agg.group || '';
+      if ($('fAggFunc') && p.agg.func) $('fAggFunc').value = p.agg.func;
+      if ($('fAggField')) $('fAggField').value = p.agg.field || '';
+      if ($('fAggAlias')) $('fAggAlias').value = p.agg.alias || '';
+      if ($('fAggPercent')) $('fAggPercent').checked = !!p.agg.percent;
+      syncAggInputs();
+    }
+    if (Array.isArray(p.pinned)) applyPinnedList(p.pinned);
+    if (Array.isArray(p.excluded)) applyExcludedList(p.excluded);
+  }
+
+  function applyPresetExtrasFrom(p) {
+    if (!p) return;
+    rememberPresetExtras();
+    if (state.presetExtrasPrev) applyExtrasSnapshot(state.presetExtrasPrev);
+    applyPresetExtrasOverlay(p);
+  }
+
+  function reapplyActiveUserPresetExtras() {
+    if (!state.activePreset || state.activePreset.indexOf('user:') !== 0) return;
+    const key = state.activePreset.slice('user:'.length);
+    const p = state.presets.find((x) => x.name === key);
+    if (p) applyPresetExtrasOverlay(p);
+  }
+
+  function extrasFromPreset(p) {
+    if (!p) return null;
+    return {
+      order_by: p.order_by || '',
+      order_dir: p.order_dir || '',
+      agg: p.agg || null,
+      pinned: Array.isArray(p.pinned) ? p.pinned : [],
+      excluded: Array.isArray(p.excluded) ? p.excluded : [],
+    };
+  }
+
+  function extrasHintText(ex) {
+    if (!ex) return '';
+    const bits = [];
+    if (ex.order_by) bits.push('排序 ' + ex.order_by + (ex.order_dir ? ' ' + ex.order_dir : ''));
+    if (ex.agg && ex.agg.on) {
+      bits.push('分组 ' + (ex.agg.group || '(无)') + (ex.agg.minute ? ' + minute' : ''));
+    }
+    if (ex.pinned && ex.pinned.length) bits.push('优先 ' + ex.pinned.length + ' 项');
+    if (ex.excluded && ex.excluded.length) bits.push('排除 ' + ex.excluded.length + ' 项');
+    return bits.join('；');
+  }
+
+  function hasPresetExtras(ex) {
+    if (!ex) return false;
+    return !!(ex.order_by || (ex.agg && ex.agg.on) || (ex.pinned && ex.pinned.length) || (ex.excluded && ex.excluded.length));
+  }
+
+  function syncSaveCurrentPresetBtn() {
+    const btn = $('btnSaveCurrentPreset');
+    if (!btn) return;
+    const custom = !state.activePreset;
+    btn.disabled = !custom;
+    btn.title = custom
+      ? '把当前筛选、排序、分组、优先字段、排除字段保存为自定义预设'
+      : '请先切到「自定义」再保存当前筛选为预设';
+  }
+
   function applyPreset(name) {
     if (!name) {
       // 自定义：清掉预设带来的条件，其他手动条件保留
       clearPresetFill();
+      restorePresetExtras();
+      syncSaveCurrentPresetBtn();
       buildSQL();
       return;
     }
     resetPresetFields();
     clearPresetFill();
     if (name === 'play-fail') {
+      restorePresetExtras();
       // 排查播放失败：非 200/302 的播放请求
       $('fHttpCodeOp').value = 'not in';
       $('fHttpCode').value = '200,302';
       $('fType').value = 'player';
     } else if (name === 'origin') {
+      restorePresetExtras();
       // 排查回源：回源拉流请求
       $('fType').value = 'puller';
       $('fCustomerSource').checked = true;
@@ -2346,10 +2942,14 @@
       // 用户自定义预设：把条件回填到左侧对应的筛选条件
       const key = name.slice('user:'.length);
       const p = state.presets.find((x) => x.name === key);
-      if (p) fillPresetConds(p.conditions || []);
+      if (p) {
+        fillPresetConds(p.conditions || []);
+        applyPresetExtrasFrom(p);
+      }
       if (p && p.desc) setStatus('已套用预设「' + p.name + '」：' + p.desc, 'ok');
       else if (p) setStatus('已套用预设「' + p.name + '」', 'ok');
     }
+    syncSaveCurrentPresetBtn();
     syncRangeInputs();
     syncExtraFilterOps();
     buildSQL();
@@ -2389,7 +2989,9 @@
         const op = c.op === 'range' ? '范围' : (c.op === 'like' ? '包含' : c.op);
         return c.field + ' ' + op + ' ' + (c.value || '') + (c.value2 ? ' ~ ' + c.value2 : '');
       });
-      sm.textContent = p.desc ? p.desc + '（' + pieces.join('；') + '）' : pieces.join('；');
+      const extraBits = extrasHintText(p);
+      if (extraBits) pieces.push(extraBits);
+      sm.textContent = p.desc ? p.desc + (pieces.length ? '（' + pieces.join('；') + '）' : '') : pieces.join('；');
       label.appendChild(sm);
 
       const ops = document.createElement('div');
@@ -2420,6 +3022,8 @@
             state.activePreset = '';
             $('fPresetNone').checked = true;
             clearPresetFill();
+            restorePresetExtras();
+            syncSaveCurrentPresetBtn();
           }
           renderUserPresets();
           buildSQL();
@@ -2564,16 +3168,32 @@
 
   // editingPresetName：正在编辑的预设原名（为空表示新增）
   let editingPresetName = '';
+  let pendingPresetExtras = null;
 
-  function openPresetModal(preset) {
+  function openPresetModal(preset, opts) {
+    opts = opts || {};
     editingPresetName = preset ? preset.name : '';
-    $('presetModalTitle').textContent = preset ? '编辑预设：' + preset.name : '添加预设';
+    pendingPresetExtras = null;
+    $('presetModalTitle').textContent = opts.fromCurrent
+      ? '保存当前为预设'
+      : (preset ? '编辑预设：' + preset.name : '添加预设');
     $('presetName').value = preset ? preset.name : '';
     $('presetDesc').value = (preset && preset.desc) || '';
     $('presetCondList').innerHTML = '';
     $('presetModalStatus').textContent = '';
+    if ($('presetExtrasHint')) $('presetExtrasHint').textContent = '';
     syncPresetFieldList();
-    const conds = (preset && preset.conditions) || [];
+    let conds = (preset && preset.conditions) || [];
+    if (opts.fromCurrent) {
+      conds = collectCurrentFilterConds();
+      pendingPresetExtras = collectCurrentPresetExtras();
+    } else if (preset) {
+      pendingPresetExtras = extrasFromPreset(preset);
+    }
+    const hint = extrasHintText(pendingPresetExtras);
+    if ($('presetExtrasHint')) {
+      $('presetExtrasHint').textContent = hint ? '将同时保存：' + hint : '';
+    }
     if (conds.length) conds.forEach((c) => addPresetCondRow(c));
     else addPresetCondRow(null);
     $('presetModal').classList.add('show');
@@ -2583,6 +3203,7 @@
   function closePresetModal() {
     $('presetModal').classList.remove('show');
     editingPresetName = '';
+    pendingPresetExtras = null;
   }
 
   async function savePreset() {
@@ -2602,8 +3223,9 @@
       if (op === 'range' ? (!value && !value2) : !value) return;
       conditions.push({ field, op, value, value2 });
     });
-    if (!conditions.length) {
-      $('presetModalStatus').textContent = '至少配置一条有效条件（字段 + 值）';
+    const extras = pendingPresetExtras || {};
+    if (!conditions.length && !hasPresetExtras(extras)) {
+      $('presetModalStatus').textContent = '至少配置一条筛选条件，或保存排序/分组/优先/排除字段';
       $('presetModalStatus').className = 'status err';
       return;
     }
@@ -2612,6 +3234,11 @@
       desc: $('presetDesc').value.trim(),
       conditions,
       old_name: editingPresetName || '',
+      order_by: extras.order_by || '',
+      order_dir: extras.order_dir || '',
+      agg: extras.agg || null,
+      pinned: extras.pinned || [],
+      excluded: extras.excluded || [],
     };
     try {
       const r = await postJSON('/api/v1/presets', body);
@@ -2690,8 +3317,10 @@
       closeFilterPop();
       state.page = 0;
       renderResult();
+      syncChartInputs();
       setStatus('返回 ' + (data.row_count || 0) + ' 行，耗时 '
         + (data.elapsed_ms != null ? data.elapsed_ms + ' ms' : '-'), 'ok');
+      openChartTab(state.result);
     } catch (e) {
       const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
       if (e.name === 'AbortError' || state.stopping) {
@@ -2740,6 +3369,11 @@
     if (tIdx > 0) {
       ordered.splice(tIdx, 1);
       ordered.unshift('time');
+    }
+    const mIdx = ordered.findIndex((c) => (c || '').toLowerCase() === 'ts_m');
+    if (mIdx > 0) {
+      const m = ordered.splice(mIdx, 1)[0];
+      ordered.unshift(m);
     }
     return ordered;
   }
@@ -3461,9 +4095,46 @@
       buildSQL();
     });
     ['fAggGroup', 'fAggField', 'fAggAlias'].forEach((id) => {
-      $(id).addEventListener('input', buildSQL);
+      $(id).addEventListener('input', () => {
+        buildSQL();
+        syncChartInputs();
+      });
     });
-    $('fAggPercent').addEventListener('change', buildSQL);
+    $('fAggPercent').addEventListener('change', () => {
+      buildSQL();
+      syncChartInputs();
+    });
+    if ($('fAggMinute')) {
+      $('fAggMinute').addEventListener('change', () => {
+        if ($('fAggMinute').checked) {
+          const orderByNow = $('fOrderBy').value.trim().toLowerCase();
+          if (!orderByNow || orderByNow === 'ts') {
+            $('fOrderBy').value = MINUTE_ALIAS;
+            $('fOrderDir').value = 'ASC';
+          }
+        }
+        buildSQL();
+        syncChartInputs();
+      });
+    }
+    if ($('fChartOn')) $('fChartOn').addEventListener('change', syncChartInputs);
+    if ($('fChartType')) {
+      $('fChartType').addEventListener('change', () => {
+        syncChartInputs();
+      });
+    }
+    if ($('fChartDim')) {
+      $('fChartDim').addEventListener('change', syncChartInputs);
+    }
+    if ($('fChartX')) {
+      $('fChartX').addEventListener('change', syncChartInputs);
+    }
+    if ($('fChartPieName')) {
+      $('fChartPieName').addEventListener('change', () => {
+        const names = predictedChartColumns();
+        fillSelect($('fChartPieValue'), names, preferredPieValue(names, $('fChartPieName').value));
+      });
+    }
 
     // hour/minute 模式切换
     ['fHourMode', 'fMinuteMode', 'fOdsMinuteMode'].forEach((id) => {
@@ -3483,7 +4154,13 @@
       });
     });
 
-    // 用户自定义预设：添加 / 编辑弹窗
+    // 用户自定义预设：添加 / 保存当前 / 编辑弹窗
+    if ($('btnSaveCurrentPreset')) {
+      $('btnSaveCurrentPreset').addEventListener('click', () => {
+        if (state.activePreset) return;
+        openPresetModal(null, { fromCurrent: true });
+      });
+    }
     $('btnAddPreset').addEventListener('click', () => openPresetModal(null));
     $('btnAddPresetCond').addEventListener('click', () => addPresetCondRow(null));
     $('btnClosePresetModal').addEventListener('click', closePresetModal);
@@ -3827,10 +4504,11 @@
     function newTab(opts) {
       const o = opts || {};
       const params = o.params || null;
+      const chartPayload = o.chartPayload || null;
       if (params && params.title) {
         // 指定标题（如「回源 xxx」）的标签，标题直接用参数，不占编号
         const id = 't' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-        appendTab({ id, title: String(params.title) }, params);
+        appendTab({ id, title: String(params.title) }, params, chartPayload);
         return;
       }
       // 取当前未被占用的最小编号，关掉再新建时标题不跳号
@@ -3838,11 +4516,11 @@
       let n = 1;
       while (used.has('查询 ' + n)) n += 1;
       const id = 't' + Date.now() + '_' + n + '_' + Math.random().toString(36).slice(2, 6);
-      appendTab({ id, title: '查询 ' + n }, params);
+      appendTab({ id, title: '查询 ' + n }, params, chartPayload);
     }
 
     // 真正创建 iframe 容器并加入标签栏；params 会拼进 iframe 的 query
-    function appendTab(tab, params) {
+    function appendTab(tab, params, chartPayload) {
       const frame = document.createElement('div');
       frame.className = 'tab-frame';
       frame.dataset.tabId = tab.id;
@@ -3855,8 +4533,20 @@
         if (v === null || v === undefined || v === '') return;
         qs.set(k, String(v));
       });
+      if (chartPayload) {
+        try { sessionStorage.setItem('miku-chart-' + tab.id, JSON.stringify(chartPayload)); } catch (e) { /* ignore */ }
+        qs.set('chart', '1');
+        qs.set('chartId', tab.id);
+      }
       iframe.src = '?' + qs.toString();
       iframe.title = tab.title;
+      if (chartPayload) {
+        iframe.addEventListener('load', () => {
+          try {
+            iframe.contentWindow.postMessage({ type: 'miku:chart-data', payload: chartPayload }, location.origin);
+          } catch (e) { /* ignore */ }
+        });
+      }
       frame.appendChild(iframe);
       framesEl.appendChild(frame);
 
@@ -3867,6 +4557,7 @@
     function closeTab(id) {
       const idx = tabs.findIndex((t) => t.id === id);
       if (idx < 0) return;
+      try { sessionStorage.removeItem('miku-chart-' + id); } catch (e) { /* ignore */ }
       const frame = frameEl(id);
       if (frame) {
         // 先清空 src 再移除，避免 iframe 内的挂在请求继续占用资源
@@ -3893,17 +4584,240 @@
       if (ev.origin !== location.origin) return;
       const d = ev.data;
       if (!d || d.type !== 'miku:new-tab') return;
-      newTab({ params: d.params || null });
+      newTab({ params: d.params || null, chartPayload: d.chartPayload || null });
     });
     newTab();
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('加载失败: ' + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  function chartCellText(v) {
+    if (v === null || v === undefined) return '';
+    if (typeof v === 'object') return JSON.stringify(v);
+    return String(v);
+  }
+
+  function chartNum(v) {
+    if (v === null || v === undefined || v === '') return null;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    const n = parseFloat(String(v).replace(/,/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function colIndex(cols, name) {
+    const want = (name || '').toLowerCase();
+    return cols.findIndex((c) => (c || '').toLowerCase() === want);
+  }
+
+  function renderChartTable(box, payload) {
+    const cols = payload.columns || [];
+    const rows = payload.rows || [];
+    const wrap = document.createElement('div');
+    wrap.className = 'chart-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'result';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    cols.forEach((c) => {
+      const th = document.createElement('th');
+      th.textContent = c;
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    rows.forEach((row) => {
+      const tr = document.createElement('tr');
+      cols.forEach((_, i) => {
+        const td = document.createElement('td');
+        td.textContent = chartCellText(row[i]);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    box.innerHTML = '';
+    box.appendChild(wrap);
+  }
+
+  function renderChartLine(box, payload) {
+    const cols = payload.columns || [];
+    const rows = payload.rows || [];
+    const xIdx = colIndex(cols, payload.xField);
+    const dimIdx = payload.dimField ? colIndex(cols, payload.dimField) : -1;
+    const yIdxs = (payload.yFields || []).map((n) => ({ name: n, idx: colIndex(cols, n) }))
+      .filter((x) => x.idx >= 0 && x.name !== payload.dimField);
+    if (xIdx < 0 || !yIdxs.length) {
+      box.innerHTML = '<div class="cols-empty" style="padding:24px">折线图缺少横坐标或纵坐标字段</div>';
+      return;
+    }
+    // 去重横坐标，dimension 各取值对齐到同一 x（缺测点填 null）
+    const xAxis = [];
+    const xSeen = new Set();
+    rows.forEach((row) => {
+      const x = chartCellText(row[xIdx]);
+      if (!xSeen.has(x)) {
+        xSeen.add(x);
+        xAxis.push(x);
+      }
+    });
+    const seriesMap = {};
+    const seriesOrder = [];
+    const ensureSeries = (name) => {
+      if (!seriesMap[name]) {
+        seriesMap[name] = {};
+        seriesOrder.push(name);
+      }
+    };
+    const putPoint = (name, x, v) => {
+      ensureSeries(name);
+      if (v !== null) seriesMap[name][x] = v;
+    };
+    rows.forEach((row) => {
+      const x = chartCellText(row[xIdx]);
+      const dim = dimIdx >= 0 ? (chartCellText(row[dimIdx]) || '(空)') : '';
+      yIdxs.forEach((y) => {
+        const name = dimIdx >= 0
+          ? (yIdxs.length > 1 ? dim + '_' + y.name : dim)
+          : y.name;
+        putPoint(name, x, chartNum(row[y.idx]));
+      });
+    });
+    const series = seriesOrder.map((key) => ({
+      name: key,
+      type: 'line',
+      connectNulls: false,
+      data: xAxis.map((x) => (Object.prototype.hasOwnProperty.call(seriesMap[key], x) ? seriesMap[key][x] : null)),
+    }));
+    const dom = document.createElement('div');
+    dom.className = 'chart-dom';
+    box.innerHTML = '';
+    box.appendChild(dom);
+    const chart = window.echarts.init(dom, null, { renderer: 'canvas' });
+    chart.setOption({
+      title: { text: payload.title || '折线图', left: 'center' },
+      tooltip: {
+        trigger: 'axis',
+        formatter: function (params) {
+          if (!params || !params.length) return '';
+          let result = '<div style="font-weight:bold;margin-bottom:5px;">' + params[0].axisValue + '</div>';
+          params.forEach((param) => {
+            result += '<div style="display:flex;align-items:center;margin:3px 0;">'
+              + '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background-color:'
+              + param.color + ';margin-right:8px;"></span>'
+              + '<span>' + param.seriesName + ': ' + param.value + '</span></div>';
+          });
+          return result;
+        }
+      },
+      legend: { data: seriesOrder, top: 40, type: 'scroll' },
+      toolbox: { feature: { dataZoom: { yAxisIndex: 'none' }, restore: {}, saveAsImage: {} }, right: 20, top: 20 },
+      grid: { left: '3%', right: '4%', bottom: 80, top: 100, containLabel: true },
+      xAxis: { type: 'category', data: xAxis },
+      yAxis: { type: 'value' },
+      series: series,
+      dataZoom: [
+        { type: 'inside', xAxisIndex: 0, start: 0, end: 100 },
+        { type: 'slider', xAxisIndex: 0, start: 0, end: 100, bottom: 20, height: 20 }
+      ]
+    });
+    window.addEventListener('resize', () => { try { chart.resize(); } catch (e) { /* ignore */ } });
+  }
+
+  function renderChartPie(box, payload) {
+    const cols = payload.columns || [];
+    const rows = payload.rows || [];
+    const nIdx = colIndex(cols, payload.pieName);
+    const vIdx = colIndex(cols, payload.pieValue);
+    if (nIdx < 0 || vIdx < 0) {
+      box.innerHTML = '<div class="cols-empty" style="padding:24px">饼图缺少名称或数值字段</div>';
+      return;
+    }
+    const data = rows.map((row) => ({
+      name: chartCellText(row[nIdx]) || '(空)',
+      value: chartNum(row[vIdx]) || 0,
+    }));
+    const dom = document.createElement('div');
+    dom.className = 'chart-dom';
+    box.innerHTML = '';
+    box.appendChild(dom);
+    const chart = window.echarts.init(dom, null, { renderer: 'canvas' });
+    chart.setOption({
+      title: { text: payload.title || '饼图', left: 'center' },
+      tooltip: { trigger: 'item', formatter: '{a} <br/>{b}: {c} ({d}%)' },
+      legend: { show: true, bottom: '0%', type: 'scroll' },
+      series: [{
+        name: payload.title || '饼图',
+        type: 'pie',
+        radius: '60%',
+        roseType: 'radius',
+        data: data,
+        label: { show: true, formatter: '{b}: {c} ({d}%)' }
+      }]
+    });
+    window.addEventListener('resize', () => { try { chart.resize(); } catch (e) { /* ignore */ } });
+  }
+
+  async function applyChartPayload(payload) {
+    const box = $('chartBox');
+    const titleEl = $('chartPageTitle');
+    if (!payload || !box) return;
+    if (titleEl) titleEl.textContent = payload.title || '';
+    document.title = payload.title || 'MIKU 图表';
+    if (payload.type === 'table') {
+      renderChartTable(box, payload);
+      return;
+    }
+    try {
+      if (!window.echarts) {
+        await loadScript('https://echarts.apache.org/en/js/vendors/echarts/dist/echarts.min.js');
+      }
+    } catch (e) {
+      box.innerHTML = '<div class="cols-empty" style="padding:24px">echarts 加载失败: ' + e.message + '</div>';
+      return;
+    }
+    if (payload.type === 'pie') renderChartPie(box, payload);
+    else renderChartLine(box, payload);
+  }
+
+  function setupChartPage() {
+    let applied = false;
+    const applyOnce = (payload) => {
+      if (applied || !payload) return;
+      applied = true;
+      applyChartPayload(payload);
+    };
+    window.addEventListener('message', (ev) => {
+      if (ev.origin !== location.origin) return;
+      const d = ev.data;
+      if (!d || d.type !== 'miku:chart-data') return;
+      applyOnce(d.payload);
+    });
+    const q = new URLSearchParams(location.search);
+    const chartId = q.get('chartId') || q.get('tab') || '';
+    try {
+      const raw = sessionStorage.getItem('miku-chart-' + chartId);
+      if (raw) applyOnce(JSON.parse(raw));
+    } catch (e) { /* ignore */ }
   }
 
   async function init() {
     setupCollapsibles();
     setupMobileSide();
     bindInputs();
+    syncSaveCurrentPresetBtn();
     syncRangeInputs();
     syncAggInputs();
+    syncChartInputs();
     syncCountMode();
     // 预置一条空白追加筛选行，避免用户不知道可以自己加条件
     if ($('extraFilterList') && !extraFilterRows().length) addExtraFilterRow();

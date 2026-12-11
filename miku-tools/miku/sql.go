@@ -328,11 +328,27 @@ type sqlPresetCond struct {
 	Value2 string `json:"value2,omitempty"` // 仅 range 使用
 }
 
+// sqlPresetAgg 预设里的聚合统计（分组字段等）
+type sqlPresetAgg struct {
+	On      bool   `json:"on,omitempty"`
+	Minute  bool   `json:"minute,omitempty"`
+	Group   string `json:"group,omitempty"`
+	Func    string `json:"func,omitempty"`
+	Field   string `json:"field,omitempty"`
+	Alias   string `json:"alias,omitempty"`
+	Percent bool   `json:"percent,omitempty"`
+}
+
 // sqlPreset 用户自定义预设
 type sqlPreset struct {
 	Name       string          `json:"name"`
 	Desc       string          `json:"desc,omitempty"`
 	Conditions []sqlPresetCond `json:"conditions"`
+	OrderBy    string          `json:"order_by,omitempty"`
+	OrderDir   string          `json:"order_dir,omitempty"`
+	Agg        *sqlPresetAgg   `json:"agg,omitempty"`
+	Pinned     []string        `json:"pinned,omitempty"`   // 优先展示字段
+	Excluded   []string        `json:"excluded,omitempty"` // 排除字段
 	UpdatedAt  string          `json:"updated_at,omitempty"`
 }
 
@@ -451,9 +467,14 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 放宽解析：value / value2 可能被前端以数字、布尔传递，统一按字符串处理
 	var raw struct {
-		Name       string `json:"name"`
-		Desc       string `json:"desc"`
-		OldName    string `json:"old_name"`
+		Name       string        `json:"name"`
+		Desc       string        `json:"desc"`
+		OldName    string        `json:"old_name"`
+		OrderBy    string        `json:"order_by"`
+		OrderDir   string        `json:"order_dir"`
+		Agg        *sqlPresetAgg `json:"agg"`
+		Pinned     []string      `json:"pinned"`
+		Excluded   []string      `json:"excluded"`
 		Conditions []struct {
 			Field  string `json:"field"`
 			Op     string `json:"op"`
@@ -469,8 +490,22 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 		Name       string
 		Desc       string
 		OldName    string
+		OrderBy    string
+		OrderDir   string
+		Agg        *sqlPresetAgg
+		Pinned     []string
+		Excluded   []string
 		Conditions []sqlPresetCond
-	}{Name: raw.Name, Desc: raw.Desc, OldName: raw.OldName}
+	}{
+		Name:     raw.Name,
+		Desc:     raw.Desc,
+		OldName:  raw.OldName,
+		OrderBy:  strings.TrimSpace(raw.OrderBy),
+		OrderDir: strings.TrimSpace(raw.OrderDir),
+		Agg:      raw.Agg,
+		Pinned:   trimNonEmpty(raw.Pinned),
+		Excluded: trimNonEmpty(raw.Excluded),
+	}
 	for _, c := range raw.Conditions {
 		req.Conditions = append(req.Conditions, sqlPresetCond{
 			Field:  strings.TrimSpace(c.Field),
@@ -495,8 +530,15 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		conds = append(conds, c)
 	}
-	if len(conds) == 0 {
-		writeJSONError(w, fmt.Errorf("至少配置一条筛选条件"))
+	if req.Agg != nil {
+		req.Agg.Group = strings.TrimSpace(req.Agg.Group)
+		req.Agg.Func = strings.TrimSpace(req.Agg.Func)
+		req.Agg.Field = strings.TrimSpace(req.Agg.Field)
+		req.Agg.Alias = strings.TrimSpace(req.Agg.Alias)
+	}
+	hasExtras := req.OrderBy != "" || req.Agg != nil || len(req.Pinned) > 0 || len(req.Excluded) > 0
+	if len(conds) == 0 && !hasExtras {
+		writeJSONError(w, fmt.Errorf("至少配置一条筛选条件，或保存排序/分组/优先/排除字段"))
 		return
 	}
 
@@ -504,6 +546,11 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 		Name:       name,
 		Desc:       strings.TrimSpace(req.Desc),
 		Conditions: conds,
+		OrderBy:    req.OrderBy,
+		OrderDir:   req.OrderDir,
+		Agg:        req.Agg,
+		Pinned:     req.Pinned,
+		Excluded:   req.Excluded,
 		UpdatedAt:  time.Now().Format(time.RFC3339),
 	}
 
@@ -578,6 +625,27 @@ func stringifyValue(v any) string {
 	default:
 		return strings.TrimSpace(fmt.Sprintf("%v", t))
 	}
+}
+
+func trimNonEmpty(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := map[string]struct{}{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		key := strings.ToLower(s)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
