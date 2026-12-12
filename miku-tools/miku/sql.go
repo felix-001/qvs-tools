@@ -132,6 +132,8 @@ func (s *SQLServer) homeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// 页面 HTML 内嵌在二进制里，禁止缓存，保证替换二进制后刷新即可看到最新界面
+	w.Header().Set("Cache-Control", "no-store")
 	w.Write([]byte(sqlPageHTML))
 }
 
@@ -349,7 +351,9 @@ type sqlPreset struct {
 	Agg        *sqlPresetAgg   `json:"agg,omitempty"`
 	Pinned     []string        `json:"pinned,omitempty"`   // 优先展示字段
 	Excluded   []string        `json:"excluded,omitempty"` // 排除字段
-	UpdatedAt  string          `json:"updated_at,omitempty"`
+	// CountStarGroup 勾选 count(*) 后的分组方式：none=总行数，checked=按勾选字段分组
+	CountStarGroup string `json:"count_star_group,omitempty"`
+	UpdatedAt      string `json:"updated_at,omitempty"`
 }
 
 type sqlPresetFile struct {
@@ -467,15 +471,17 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 放宽解析：value / value2 可能被前端以数字、布尔传递，统一按字符串处理
 	var raw struct {
-		Name       string        `json:"name"`
-		Desc       string        `json:"desc"`
-		OldName    string        `json:"old_name"`
-		OrderBy    string        `json:"order_by"`
-		OrderDir   string        `json:"order_dir"`
-		Agg        *sqlPresetAgg `json:"agg"`
-		Pinned     []string      `json:"pinned"`
-		Excluded   []string      `json:"excluded"`
-		Conditions []struct {
+		Name     string        `json:"name"`
+		Desc     string        `json:"desc"`
+		OldName  string        `json:"old_name"`
+		OrderBy  string        `json:"order_by"`
+		OrderDir string        `json:"order_dir"`
+		Agg      *sqlPresetAgg `json:"agg"`
+		Pinned   []string      `json:"pinned"`
+		Excluded []string      `json:"excluded"`
+		// CountStarGroup 见 sqlPreset
+		CountStarGroup string `json:"count_star_group"`
+		Conditions     []struct {
 			Field  string `json:"field"`
 			Op     string `json:"op"`
 			Value  any    `json:"value"`
@@ -487,24 +493,27 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := struct {
-		Name       string
-		Desc       string
-		OldName    string
-		OrderBy    string
-		OrderDir   string
-		Agg        *sqlPresetAgg
-		Pinned     []string
-		Excluded   []string
-		Conditions []sqlPresetCond
+		Name     string
+		Desc     string
+		OldName  string
+		OrderBy  string
+		OrderDir string
+		Agg      *sqlPresetAgg
+		Pinned   []string
+		Excluded []string
+		// CountStarGroup 见 sqlPreset
+		CountStarGroup string
+		Conditions     []sqlPresetCond
 	}{
-		Name:     raw.Name,
-		Desc:     raw.Desc,
-		OldName:  raw.OldName,
-		OrderBy:  strings.TrimSpace(raw.OrderBy),
-		OrderDir: strings.TrimSpace(raw.OrderDir),
-		Agg:      raw.Agg,
-		Pinned:   trimNonEmpty(raw.Pinned),
-		Excluded: trimNonEmpty(raw.Excluded),
+		Name:           raw.Name,
+		Desc:           raw.Desc,
+		OldName:        raw.OldName,
+		OrderBy:        strings.TrimSpace(raw.OrderBy),
+		OrderDir:       strings.TrimSpace(raw.OrderDir),
+		Agg:            raw.Agg,
+		Pinned:         trimNonEmpty(raw.Pinned),
+		Excluded:       trimNonEmpty(raw.Excluded),
+		CountStarGroup: strings.TrimSpace(raw.CountStarGroup),
 	}
 	for _, c := range raw.Conditions {
 		req.Conditions = append(req.Conditions, sqlPresetCond{
@@ -536,22 +545,28 @@ func (s *SQLServer) presetsHandler(w http.ResponseWriter, r *http.Request) {
 		req.Agg.Field = strings.TrimSpace(req.Agg.Field)
 		req.Agg.Alias = strings.TrimSpace(req.Agg.Alias)
 	}
-	hasExtras := req.OrderBy != "" || req.Agg != nil || len(req.Pinned) > 0 || len(req.Excluded) > 0
+	// count(*) 分组方式只接受 none / checked
+	if req.CountStarGroup != "checked" {
+		req.CountStarGroup = ""
+	}
+	hasExtras := req.OrderBy != "" || req.Agg != nil || len(req.Pinned) > 0 ||
+		len(req.Excluded) > 0 || req.CountStarGroup != ""
 	if len(conds) == 0 && !hasExtras {
 		writeJSONError(w, fmt.Errorf("至少配置一条筛选条件，或保存排序/分组/优先/排除字段"))
 		return
 	}
 
 	preset := sqlPreset{
-		Name:       name,
-		Desc:       strings.TrimSpace(req.Desc),
-		Conditions: conds,
-		OrderBy:    req.OrderBy,
-		OrderDir:   req.OrderDir,
-		Agg:        req.Agg,
-		Pinned:     req.Pinned,
-		Excluded:   req.Excluded,
-		UpdatedAt:  time.Now().Format(time.RFC3339),
+		Name:           name,
+		Desc:           strings.TrimSpace(req.Desc),
+		Conditions:     conds,
+		OrderBy:        req.OrderBy,
+		OrderDir:       req.OrderDir,
+		Agg:            req.Agg,
+		Pinned:         req.Pinned,
+		Excluded:       req.Excluded,
+		CountStarGroup: req.CountStarGroup,
+		UpdatedAt:      time.Now().Format(time.RFC3339),
 	}
 
 	list, err := s.loadPresets()

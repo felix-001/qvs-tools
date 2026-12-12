@@ -63,7 +63,7 @@
   /* align-items:flex-end —— label 换行时（如多行说明）同一行的输入框/下拉仍底部对齐 */
   .row { display: flex; gap: 8px; margin-bottom: 8px; align-items: flex-end; }
   .row > div { flex: 1; min-width: 0; }
-  label.fl { display: block; font-size: 12px; color: #666; margin-bottom: 3px; line-height: 16px; }
+  label.fl { display: block; font-size: 12px; font-weight: 600; color: #666; margin-bottom: 3px; line-height: 16px; }
   input[type=text], input[type=number], select {
     width: 100%; padding: 6px 8px; border: 1px solid #ddd;
     border-radius: 4px; font-size: 13px; height: 30px;
@@ -264,6 +264,48 @@
   }
   .detail-table th { width: 200px; background: #f7f9fc; font-weight: normal; color: #555; }
   .detail-table td { word-break: break-all; white-space: pre-wrap; font-family: Menlo, Consolas, monospace; }
+  .detail-table tbody tr:hover { background: #f0f7ff; cursor: pointer; }
+  .detail-tip { color: #888; font-size: 12px; margin-bottom: 8px; }
+  /* 详情弹窗双击字段：加入筛选条件的浮层 */
+  .detail-filter-pop {
+    display: none; position: fixed; z-index: 400; width: min(300px, 92vw);
+    background: #fff; border: 1px solid #c9d6e6; border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 10px; font-size: 12px;
+  }
+  .detail-filter-pop.show { display: block; }
+  .dfp-head {
+    display: flex; align-items: center; gap: 6px; font-weight: bold; color: #335;
+    padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid #eef2f7;
+  }
+  .dfp-head .dfp-close {
+    margin-left: auto; border: none; background: none; color: #999;
+    font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;
+  }
+  .dfp-head .dfp-close:hover { color: #333; }
+  .dfp-field {
+    color: #007bff; font-family: Menlo, Consolas, monospace; margin-bottom: 6px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .dfp-row { display: flex; gap: 6px; margin-bottom: 8px; }
+  .dfp-row select { flex: 0 0 80px; }
+  .dfp-row input[type=text] { flex: 1 1 0; min-width: 0; }
+  .dfp-foot { display: flex; justify-content: flex-end; gap: 6px; }
+  .dfp-foot button { padding: 3px 12px; font-size: 12px; }
+  /* 新加入的筛选条件行短暂高亮 */
+  .extra-filter-row.flash { animation: ef-flash 1.4s ease-out; }
+  @keyframes ef-flash {
+    from { background: #fff3cd; box-shadow: inset 0 0 0 1px #ffd666; }
+    to { background: transparent; box-shadow: none; }
+  }
+  /* 顶部临时提示 */
+  .toast {
+    position: fixed; left: 50%; top: 16px; transform: translateX(-50%);
+    z-index: 500; background: rgba(33,37,41,.92); color: #fff;
+    padding: 8px 14px; border-radius: 6px; font-size: 13px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.2); max-width: 80vw;
+    opacity: 0; transition: opacity .2s ease; pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
   .pager { display: flex; gap: 8px; align-items: center; font-size: 12px; color: #666; margin-top: 8px; }
 
   /* ================= 移动端适配（仅 html.mobile 生效，PC 端完全不受影响） ================= */
@@ -506,7 +548,7 @@
     </div>
 
     <div class="section-title collapsible" data-target="colsBody">
-      <span class="caret">▶</span><span>字段（勾选字段优先展示在结果表左侧）</span>
+      <span class="caret">▶</span><span>字段（勾选字段优先展示在结果表左侧；勾选 count(*) 输出行数）</span>
     </div>
     <div class="section-body collapsed" id="colsBody">
     <div class="row" style="margin-bottom:6px">
@@ -590,42 +632,6 @@
     </div>
     <div class="row">
       <div>
-        <label class="fl">流 id (streamname)</label>
-        <input type="text" id="fStream" placeholder="流 id">
-      </div>
-    </div>
-    <div class="row">
-      <div>
-        <label class="fl">bucket id (appname)</label>
-        <input type="text" id="fApp" placeholder="如 aaa；多值用逗号分隔">
-      </div>
-      <div style="flex:0 0 74px">
-        <label class="fl">比较</label>
-        <select id="fAppOp">
-          <option value="=">=</option>
-          <option value="!=">!=</option>
-          <option value="in">in</option>
-          <option value="not in">not in</option>
-        </select>
-      </div>
-    </div>
-    <div class="row">
-      <div>
-        <label class="fl">nodeid（多值用逗号分隔）</label>
-        <input type="text" id="fNodeId" placeholder="如 node1 或 node1,node2">
-      </div>
-      <div style="flex:0 0 74px">
-        <label class="fl">比较</label>
-        <select id="fNodeIdOp">
-          <option value="=">=</option>
-          <option value="!=">!=</option>
-          <option value="in">in</option>
-          <option value="not in">not in</option>
-        </select>
-      </div>
-    </div>
-    <div class="row">
-      <div>
         <label class="fl">day</label>
         <input type="text" id="fDay" placeholder="YYYYMMDD">
       </div>
@@ -662,6 +668,42 @@
       <div>
         <label class="fl">minute 结束</label>
         <input type="text" id="fMinuteEnd" placeholder="00-59" disabled>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="fl">流 id (streamname)</label>
+        <input type="text" id="fStream" placeholder="流 id">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="fl">bucket id (appname)</label>
+        <input type="text" id="fApp" placeholder="如 aaa；多值用逗号分隔">
+      </div>
+      <div style="flex:0 0 74px">
+        <label class="fl">比较</label>
+        <select id="fAppOp">
+          <option value="=">=</option>
+          <option value="!=">!=</option>
+          <option value="in">in</option>
+          <option value="not in">not in</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="fl">nodeid（多值用逗号分隔）</label>
+        <input type="text" id="fNodeId" placeholder="如 node1 或 node1,node2">
+      </div>
+      <div style="flex:0 0 74px">
+        <label class="fl">比较</label>
+        <select id="fNodeIdOp">
+          <option value="=">=</option>
+          <option value="!=">!=</option>
+          <option value="in">in</option>
+          <option value="not in">not in</option>
+        </select>
       </div>
     </div>
     <div class="row">
@@ -999,7 +1041,30 @@
       </div>
     </div>
     <div class="status" id="detailHint" style="margin-bottom:8px"></div>
+    <div class="detail-tip">双击（移动端点击）任意字段行，可把该字段以 = / != / in / not in 加入左侧筛选条件</div>
     <div id="detailBody"></div>
+  </div>
+</div>
+
+<!-- 详情字段双击：选择比较方式并加入筛选条件 -->
+<div class="detail-filter-pop" id="detailFilterPop">
+  <div class="dfp-head">
+    <span>加入筛选条件</span>
+    <button class="dfp-close" id="dfpClose" type="button">&times;</button>
+  </div>
+  <div class="dfp-field" id="dfpField"></div>
+  <div class="dfp-row">
+    <select id="dfpOp" title="比较方式">
+      <option value="=">=</option>
+      <option value="!=">!=</option>
+      <option value="in">in</option>
+      <option value="not in">not in</option>
+    </select>
+    <input type="text" id="dfpValue" placeholder="值（in / not in 多值用逗号分隔）" autocomplete="off">
+  </div>
+  <div class="dfp-foot">
+    <button class="ghost" id="dfpCancel" type="button">取消</button>
+    <button id="dfpConfirm" type="button">确认</button>
   </div>
 </div>
 
@@ -1104,12 +1169,14 @@
     stopping: false,    // 是否为用户主动停止
     cancelOk: false,    // 后端是否确认取消
     detailKV: null,     // 行详情弹窗当前行的 {列名: 值}，供「排查回源」使用
+    dfpField: '',       // 详情弹窗中双击「加入筛选条件」的目标字段
     presets: [],        // 用户自定义预设（来自 ~/.mikutools/sql_presets.json）
     activePreset: '',   // 当前选中的预设 value（user:<name> 表示用户预设）
     presetFields: [],   // 预设回填到专用输入框的字段名，切预设时据此清理
     presetPrev: {},     // 预设写入前专用输入框的原值，切回自定义时还原
     presetRows: [],     // 预设回填到追加筛选的行，切预设时据此清理
     presetExtrasPrev: null, // 套用预设前的排序/分组/优先/排除，切回自定义时还原
+    countStarGroup: 'none', // count(*) 勾选后的分组方式：none=总行数，checked=按勾选字段分组
   };
 
   /* ---------------- 基础请求 ---------------- */
@@ -1201,10 +1268,42 @@
   // 结果表左侧固定顺序：优先字段 + 附加计算列
   const PINNED_ORDER = DEFAULT_PINNED.concat(PINNED_EXTRA);
 
+  // 「字段」面板中的虚拟字段：count(*)。勾选后输出行数；
+  // 同时勾选其它字段时按这些字段 GROUP BY 计数。
+  const COUNT_STAR_KEY = 'count(*)';
+
   // 附加计算列是否固定展示在左侧（含聚合模式输出的 remote_isp / remote_region 别名）
   function isPinnedExtra(name) {
     const s = (name || '').toLowerCase();
     return PINNED_EXTRA.indexOf(s) >= 0 || s === 'remote_isp' || s === 'remote_region';
+  }
+
+  // 字段面板是否勾选了 count(*)
+  function countStarOn() {
+    return state.checked.has(COUNT_STAR_KEY);
+  }
+
+  // count(*) 的分组方式：none=只输出总行数，checked=按勾选的其它字段分组
+  function countStarGroupMode() {
+    const sel = $('fCountStarGroup');
+    if (sel && sel.value) return sel.value;
+    return state.countStarGroup === 'checked' ? 'checked' : 'none';
+  }
+
+  // count(*) 模式下的分组字段：勾选且未被排除的真实字段（保持表字段顺序）
+  function countStarGroupFields() {
+    if (countStarGroupMode() !== 'checked') return [];
+    return state.columns
+      .map((c) => c.name)
+      .filter((n) => n && state.checked.has(n) && !state.excluded.has(n.toLowerCase()));
+  }
+
+  // count(*) 候选在字段列表中是否可见（跟随字段搜索过滤）
+  function countStarVisible() {
+    if (!state.columns.length) return false;
+    const kw = state.colFilter.trim().toLowerCase();
+    if (!kw) return true;
+    return COUNT_STAR_KEY.indexOf(kw) >= 0;
   }
 
   async function loadTables(catalog, schema) {
@@ -1345,7 +1444,10 @@
       + '&table=' + encodeURIComponent(table) + clusterQS());
     state.columns = data.columns || [];
     state.columnsTable = table;
+    // count(*) 是与表无关的虚拟字段：换表/重载字段时保留勾选状态
+    const keepCountStar = state.checked.has(COUNT_STAR_KEY);
     state.checked.clear();
+    if (keepCountStar) state.checked.add(COUNT_STAR_KEY);
     // 默认勾选优先展示字段（仅对当前表真实存在的字段生效）
     const colNames = new Set(state.columns.map((c) => (c.name || '').toLowerCase()));
     const nameMap = new Map(state.columns.map((c) => [(c.name || '').toLowerCase(), c.name]));
@@ -1458,11 +1560,57 @@
       return;
     }
     const list = filteredColumns();
-    if (!list.length) {
+    if (!list.length && !countStarVisible()) {
       box.innerHTML = '<div class="cols-empty">没有匹配的字段</div>';
       $('colSummary').textContent = '已选 ' + state.checked.size + ' / ' + state.columns.length
         + '，显示 0 个';
       return;
+    }
+    // 虚拟字段 count(*)：始终排在字段列表最前面
+    if (countStarVisible()) {
+      const wrap = document.createElement('div');
+      wrap.className = 'chk';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = countStarOn();
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.checked.add(COUNT_STAR_KEY);
+        else state.checked.delete(COUNT_STAR_KEY);
+        updateColSummary();
+        renderColumns();
+        buildSQL();
+        syncChartInputs();
+      });
+      const lb = document.createElement('label');
+      lb.textContent = COUNT_STAR_KEY;
+      const sm = document.createElement('small');
+      sm.textContent = countStarOn() ? '' : ' 行数';
+      wrap.appendChild(cb);
+      wrap.appendChild(lb);
+      wrap.appendChild(sm);
+      // 勾选后可选分组方式：不分组（默认）/ 按勾选的其它字段分组
+      if (countStarOn()) {
+        const sel = document.createElement('select');
+        sel.id = 'fCountStarGroup';
+        sel.style.cssText = 'flex:0 0 132px;height:24px;padding:0 4px;font-size:12px;margin-left:auto';
+        sel.title = '不分组：只输出总行数；按勾选字段分组：GROUP BY 上方勾选的其它字段';
+        const o1 = document.createElement('option');
+        o1.value = 'none';
+        o1.textContent = '不分组（总行数）';
+        const o2 = document.createElement('option');
+        o2.value = 'checked';
+        o2.textContent = '按勾选字段分组';
+        sel.appendChild(o1);
+        sel.appendChild(o2);
+        sel.value = countStarGroupMode();
+        sel.addEventListener('change', () => {
+          state.countStarGroup = sel.value === 'checked' ? 'checked' : 'none';
+          buildSQL();
+          syncChartInputs();
+        });
+        wrap.appendChild(sel);
+      }
+      box.appendChild(wrap);
     }
     list.forEach((col) => {
       const wrap = document.createElement('div');
@@ -1475,6 +1623,7 @@
         else state.checked.delete(col.name);
         updateColSummary();
         buildSQL();
+        syncChartInputs();
       });
       const lb = document.createElement('label');
       lb.textContent = col.name;
@@ -1490,12 +1639,14 @@
 
   function updateColSummary() {
     const list = filteredColumns();
-    const shown = list.length;
-    let text = '已选 ' + state.checked.size + ' / ' + state.columns.length + '，显示 ' + shown + ' 个';
+    const shown = list.length + (countStarVisible() ? 1 : 0);
+    const selectedReal = state.columns.filter((c) => state.checked.has(c.name)).length;
+    let text = '已选 ' + selectedReal + (countStarOn() ? ' + count(*)' : '')
+      + ' / ' + state.columns.length + '，显示 ' + shown + ' 个';
     if (state.colFilter.trim()) text += '（筛选：' + state.colFilter.trim() + '）';
     $('colSummary').textContent = text;
-    // 同步「全选」复选框状态：当前过滤结果是否已全被勾选
-    $('chkAllCols').checked = shown > 0 && list.every((c) => state.checked.has(c.name));
+    // 同步「全选」复选框状态：当前过滤结果是否已全被勾选（count(*) 不参与全选）
+    $('chkAllCols').checked = list.length > 0 && list.every((c) => state.checked.has(c.name));
   }
 
   /* ---------------- SQL 构建 ---------------- */
@@ -2256,6 +2407,11 @@
     if (state.result && state.result.columns && state.result.columns.length) {
       return state.result.columns.slice();
     }
+    if (countStarOn()) {
+      const names = countStarGroupFields().slice();
+      names.push('cnt');
+      return names.filter(Boolean);
+    }
     if ($('fAggOn') && $('fAggOn').checked) {
       const groups = parseGroupFields();
       const names = groups.map((g) => g.alias);
@@ -2501,6 +2657,73 @@
     $('sqlBox').value = lines.join('\n');
   }
 
+  // 字段面板勾选 count(*)：输出行数。
+  // - 只勾 count(*)：SELECT COUNT(*)
+  // - 同时勾选其它字段：SELECT 这些字段, COUNT(*) ... GROUP BY 这些字段
+  // WHERE 条件与明细/计数模式完全一致；排除字段中的不参与分组。
+  function buildCountStarSQL(catalog, schema, table) {
+    const parts = [];
+    if (catalog) parts.push(ident(catalog));
+    if (schema) parts.push(ident(schema));
+    parts.push(ident(table));
+
+    const conds = currentIsNarrow() ? buildNarrowConds() : buildFlowdConds();
+
+    // 分组字段：选择「按勾选字段分组」时，取勾选且未被排除的真实字段（保持表字段顺序）
+    const groupFields = countStarGroupFields();
+
+    // 附加计算列（remote-isp / remote-region）：仅在同时按真实字段分组时参与，
+    // 否则只勾 count(*) 时会意外变成按运营商/省份分组
+    const extraCols = [];
+    if (groupFields.length && hasRemoteAddrColumn()) {
+      if ($('fRemoteIsp').checked) {
+        extraCols.push({
+          expr: 'ipresolve(' + REMOTE_IP_EXPR + ", 'isp')",
+          alias: 'remote-isp',
+        });
+      }
+      if ($('fRemoteRegion').checked) {
+        extraCols.push({
+          expr: 'ipresolve(' + REMOTE_IP_EXPR + ", 'region')",
+          alias: 'remote-region',
+        });
+      }
+    }
+
+    const lines = [];
+    const selects = groupFields.map(ident)
+      .concat(extraCols.map((e) => e.expr + ' AS ' + ident(e.alias)));
+    selects.push('COUNT(*) AS ' + ident('cnt'));
+    lines.push('SELECT ' + selects.join(', '));
+    lines.push('FROM ' + parts.join('.'));
+    if (conds.length) {
+      lines.push('WHERE 1 = 1');
+      conds.forEach((c) => lines.push('  AND ' + c));
+    }
+
+    // GROUP BY 用表达式（Trino 对输出别名分组支持有限，直接用表达式最稳）
+    const groupExprs = groupFields.map(ident).concat(extraCols.map((e) => e.expr));
+    if (groupExprs.length) lines.push('GROUP BY ' + groupExprs.join(', '));
+
+    // 排序：仅当排序字段在输出列中才生效，否则有分组时按计数降序
+    const orderBy = $('fOrderBy').value.trim();
+    const outNames = groupFields
+      .concat(extraCols.map((e) => e.alias))
+      .concat(['cnt'])
+      .map((n) => String(n).toLowerCase());
+    const dir = $('fOrderDir').value;
+    if (orderBy && outNames.indexOf(orderBy.replace(/^"|"$/g, '').toLowerCase()) >= 0) {
+      lines.push('ORDER BY ' + orderBy + (dir ? ' ' + dir : ''));
+    } else if (groupExprs.length) {
+      lines.push('ORDER BY ' + ident('cnt') + ' DESC');
+    }
+
+    const limit = parseInt($('fLimit').value, 10);
+    if (!isNaN(limit) && limit > 0) lines.push('LIMIT ' + limit);
+
+    $('sqlBox').value = lines.join('\n');
+  }
+
   function buildSQL() {
     const catalog = $('catalog').value.trim();
     const schema = $('schema').value.trim();
@@ -2517,11 +2740,6 @@
       return;
     }
 
-    if (currentIsNarrow()) {
-      buildNarrowSQL(catalog, schema, table);
-      return;
-    }
-
     // 提取流 id 模式：从 request 正则提取流名后按流分组统计（优先于聚合面板）
     if ($('fExtractStream').checked) {
       buildStreamExtractSQL(catalog, schema, table);
@@ -2531,6 +2749,17 @@
     // 聚合模式：WITH data AS (原始查询) SELECT 分组, 聚合值[, 百分比] FROM data GROUP BY ...
     if ($('fAggOn').checked) {
       buildAggSQL(catalog, schema, table);
+      return;
+    }
+
+    // 字段面板勾选了 count(*)：输出行数（同选的其它字段作为 GROUP BY 分组字段）
+    if (countStarOn()) {
+      buildCountStarSQL(catalog, schema, table);
+      return;
+    }
+
+    if (currentIsNarrow()) {
+      buildNarrowSQL(catalog, schema, table);
       return;
     }
 
@@ -2758,6 +2987,7 @@
       order_dir: ($('fOrderDir') && $('fOrderDir').value) || '',
       pinned: Array.from(state.checked),
       excluded: Array.from(state.excluded),
+      count_star_group: countStarGroupMode() === 'checked' ? 'checked' : '',
       agg: {
         on: !!( $('fAggOn') && $('fAggOn').checked ),
         minute: !!( $('fAggMinute') && $('fAggMinute').checked ),
@@ -2783,6 +3013,7 @@
       aggPercent: !!( $('fAggPercent') && $('fAggPercent').checked ),
       pinned: Array.from(state.checked),
       excluded: Array.from(state.excluded),
+      countStarGroup: countStarGroupMode() === 'checked' ? 'checked' : '',
     };
   }
 
@@ -2803,6 +3034,7 @@
     if ($('fAggPercent')) $('fAggPercent').checked = !!ex.aggPercent;
     state.checked = new Set(ex.pinned || []);
     state.excluded = new Set(ex.excluded || []);
+    state.countStarGroup = ex.countStarGroup === 'checked' ? 'checked' : 'none';
     renderColumns();
     renderExcludeColumns();
     syncAggInputs();
@@ -2825,6 +3057,7 @@
         const real = nameMap.get(key.toLowerCase());
         if (real) state.checked.add(real);
         else if (isPinnedExtra(key)) state.checked.add(key);
+        else if (key.toLowerCase() === COUNT_STAR_KEY) state.checked.add(COUNT_STAR_KEY);
       } else {
         state.checked.add(key);
       }
@@ -2862,6 +3095,8 @@
     }
     if (Array.isArray(p.pinned)) applyPinnedList(p.pinned);
     if (Array.isArray(p.excluded)) applyExcludedList(p.excluded);
+    state.countStarGroup = p.count_star_group === 'checked' ? 'checked' : 'none';
+    renderColumns();
   }
 
   function applyPresetExtrasFrom(p) {
@@ -2886,6 +3121,7 @@
       agg: p.agg || null,
       pinned: Array.isArray(p.pinned) ? p.pinned : [],
       excluded: Array.isArray(p.excluded) ? p.excluded : [],
+      count_star_group: p.count_star_group || '',
     };
   }
 
@@ -2898,12 +3134,14 @@
     }
     if (ex.pinned && ex.pinned.length) bits.push('优先 ' + ex.pinned.length + ' 项');
     if (ex.excluded && ex.excluded.length) bits.push('排除 ' + ex.excluded.length + ' 项');
+    if (ex.count_star_group === 'checked') bits.push('count(*) 按勾选字段分组');
     return bits.join('；');
   }
 
   function hasPresetExtras(ex) {
     if (!ex) return false;
-    return !!(ex.order_by || (ex.agg && ex.agg.on) || (ex.pinned && ex.pinned.length) || (ex.excluded && ex.excluded.length));
+    return !!(ex.order_by || (ex.agg && ex.agg.on) || (ex.pinned && ex.pinned.length)
+      || (ex.excluded && ex.excluded.length) || ex.count_star_group === 'checked');
   }
 
   function syncSaveCurrentPresetBtn() {
@@ -3239,6 +3477,7 @@
       agg: extras.agg || null,
       pinned: extras.pinned || [],
       excluded: extras.excluded || [],
+      count_star_group: extras.count_star_group || '',
     };
     try {
       const r = await postJSON('/api/v1/presets', body);
@@ -3351,17 +3590,24 @@
     if (!cols.length) cols = state.result.columns.slice();
     const pinned = [];
     const rest = [];
+    // 勾选 count(*) 时结果里的 cnt 列也视为优先列
+    const cntPinned = countStarOn();
     cols.forEach((c) => {
-      if (state.checked.has(c.toLowerCase()) || state.checked.has(c) || isPinnedExtra(c)) pinned.push(c);
+      const lc = (c || '').toLowerCase();
+      if (state.checked.has(lc) || state.checked.has(c) || isPinnedExtra(c)
+        || (cntPinned && lc === 'cnt')) pinned.push(c);
       else rest.push(c);
     });
-    // 默认优先字段按 PINNED_ORDER 顺序前置，其余勾选字段保持原列序
+    // 默认优先字段按 PINNED_ORDER 顺序前置，其余勾选字段保持原列序；
+    // count(*) 输出的 cnt 列固定排在最前
     pinned.sort((a, b) => {
-      const ai = PINNED_ORDER.indexOf((a || '').toLowerCase());
-      const bi = PINNED_ORDER.indexOf((b || '').toLowerCase());
-      const av = ai < 0 ? Number.MAX_SAFE_INTEGER : ai;
-      const bv = bi < 0 ? Number.MAX_SAFE_INTEGER : bi;
-      return av - bv;
+      const rank = (n) => {
+        const lc = (n || '').toLowerCase();
+        if (cntPinned && lc === 'cnt') return -1;
+        const i = PINNED_ORDER.indexOf(lc);
+        return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+      };
+      return rank(a) - rank(b);
     });
     const ordered = pinned.concat(rest);
     // time 列固定排第一
@@ -3833,6 +4079,12 @@
       td.textContent = v;
       tr.appendChild(th);
       tr.appendChild(td);
+      // 双击（移动端单击）字段行：把该字段加入左侧筛选条件
+      tr.title = IS_MOBILE ? '点击把该字段加入筛选条件' : '双击把该字段加入筛选条件';
+      tr.addEventListener(IS_MOBILE ? 'click' : 'dblclick', (e) => {
+        e.stopPropagation();
+        openDetailFilterPop(c, v, e.clientX, e.clientY);
+      });
       table.appendChild(tr);
     });
     state.detailKV = kv;
@@ -3847,7 +4099,112 @@
     setDetailHint(hints.join('；'), upreq ? '' : 'err');
     $('btnOriginTrace').disabled = !upreq;
     $('btnRawLog').disabled = !reqid;
+    closeDetailFilterPop();
     $('detailModal').classList.add('show');
+  }
+
+  /* 详情字段浮层：在鼠标位置弹出，预填字段当前值，比较方式由用户选择 */
+  function openDetailFilterPop(field, value, x, y) {
+    const pop = $('detailFilterPop');
+    if (!pop) return;
+    state.dfpField = field;
+    $('dfpField').textContent = field;
+    $('dfpValue').value = value;
+    // 值本身含逗号时多半是列表，默认用 in；其余默认 =
+    $('dfpOp').value = String(value).indexOf(',') >= 0 ? 'in' : '=';
+    pop.classList.add('show');
+    // 先显示再量尺寸，避免首次定位时 offsetWidth 为 0
+    const pw = pop.offsetWidth || 300;
+    const ph = pop.offsetHeight || 120;
+    let left = Math.min(x + 8, window.innerWidth - pw - 8);
+    if (left < 8) left = 8;
+    let top = y + 8;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, y - ph - 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+    $('dfpValue').focus();
+    $('dfpValue').select();
+  }
+
+  function closeDetailFilterPop() {
+    state.dfpField = '';
+    const pop = $('detailFilterPop');
+    if (pop) pop.classList.remove('show');
+  }
+
+  // 关闭浮层与详情弹窗，把条件写进左侧「追加筛选」并定位展示
+  function confirmDetailFilter() {
+    const field = state.dfpField;
+    if (!field) return;
+    const cond = {
+      field,
+      op: $('dfpOp').value || '=',
+      value: $('dfpValue').value.trim(),
+    };
+    closeDetailFilterPop();
+    $('detailModal').classList.remove('show');
+    addConditionToFilterPanel(cond);
+  }
+
+  // 把一条条件写入左侧「追加筛选」：优先复用末尾空行，再展开面板并高亮
+  function addConditionToFilterPanel(cond) {
+    const rows = extraFilterRows();
+    let row = rows[rows.length - 1];
+    const reuse = row
+      && !row.querySelector('.ef-field').value.trim()
+      && !row.querySelector('.ef-val').value.trim()
+      && row.querySelector('.ef-op').value === '=';
+    if (!reuse) row = addExtraFilterRow();
+    row.querySelector('.ef-field').value = cond.field || '';
+    row.querySelector('.ef-op').value = cond.op || '=';
+    row.querySelector('.ef-val').value = cond.value == null ? '' : String(cond.value);
+    syncExtraFilterOps();
+
+    // 「筛选条件」分区可能被收起；移动端整个侧栏也会收起
+    const body = $('filterBody');
+    if (body && body.classList.contains('collapsed')) {
+      body.classList.remove('collapsed');
+      const caret = document.querySelector('.section-title[data-target="filterBody"] .caret');
+      if (caret) caret.textContent = '▼';
+    }
+    if (IS_MOBILE) {
+      const side = document.querySelector('.side');
+      const toggle = document.querySelector('.side-toggle');
+      if (side && !side.classList.contains('expanded') && toggle) toggle.click();
+    }
+
+    // 先定位高亮再重建 SQL：即使构建 SQL 抛错，界面上的条件行也已经可见
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row.classList.remove('flash');
+    void row.offsetWidth; // 强制回流，重复添加时也能重新播放动画
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 1500);
+    try {
+      buildSQL();
+    } catch (err) {
+      console.error('buildSQL failed after adding filter condition', err);
+    }
+
+    const text = '已加入筛选条件：' + (cond.field || '') + ' ' + (cond.op || '=')
+      + ' ' + (cond.value || '');
+    setStatus(text, 'ok');
+    showToast(text);
+  }
+
+  // 顶部短暂提示，避免左侧面板滚动位置不佳时看不到新增条件
+  let toastTimer = null;
+  function showToast(msg) {
+    let el = $('appToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'appToast';
+      el.className = 'toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
   // 详情弹窗缓存行中的某列值（大小写不敏感）
@@ -4366,17 +4723,50 @@
     }, { passive: true });
 
     $('btnCloseModal').addEventListener('click', () => {
+      closeDetailFilterPop();
       $('detailModal').classList.remove('show');
     });
     $('btnOriginTrace').addEventListener('click', traceOrigin);
     $('btnRawLog').addEventListener('click', traceRawLog);
     $('detailModal').addEventListener('click', (e) => {
       if (e.target.id === 'detailModal') {
+        closeDetailFilterPop();
         $('detailModal').classList.remove('show');
       }
     });
+
+    /* 详情字段「加入筛选条件」浮层 */
+    $('dfpClose').addEventListener('click', closeDetailFilterPop);
+    $('dfpCancel').addEventListener('click', closeDetailFilterPop);
+    $('dfpConfirm').addEventListener('click', confirmDetailFilter);
+    $('dfpOp').addEventListener('change', () => $('dfpValue').focus());
+    $('dfpValue').addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        confirmDetailFilter();
+      } else if (e.key === 'Escape') {
+        closeDetailFilterPop();
+      }
+    });
+    // 点击浮层外部关闭
+    document.addEventListener('mousedown', (e) => {
+      const pop = $('detailFilterPop');
+      if (!pop.classList.contains('show')) return;
+      if (pop.contains(e.target)) return;
+      closeDetailFilterPop();
+    });
+    window.addEventListener('resize', () => {
+      if ($('detailFilterPop').classList.contains('show')) closeDetailFilterPop();
+    });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') $('detailModal').classList.remove('show');
+      if (e.key === 'Escape') {
+        if ($('detailFilterPop').classList.contains('show')) {
+          closeDetailFilterPop();
+          return;
+        }
+        $('detailModal').classList.remove('show');
+      }
     });
 
     // Ctrl/Cmd + Enter 执行
