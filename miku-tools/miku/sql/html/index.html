@@ -433,7 +433,7 @@
   .tab:hover { background: #eef6ff; border-color: #b6d4fe; }
   .tab.active { background: #007bff; border-color: #007bff; color: #fff; }
   .tab .tab-title {
-    max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+    max-width: 460px; overflow: hidden; text-overflow: ellipsis;
   }
   .tab .tab-close {
     border: none; background: none; color: inherit; opacity: .55;
@@ -614,7 +614,7 @@
       <div class="preset-title">预设模式</div>
       <div class="chk"><input type="radio" name="fPreset" id="fPresetNone" value="" checked><label for="fPresetNone">自定义（不套用预设）</label></div>
       <div class="chk preset-builtin"><input type="radio" name="fPreset" id="fPresetPlayFail" value="play-fail"><label for="fPresetPlayFail">排查播放失败 <small>httpresponsecode not in (200, 302)、type = player</small></label></div>
-      <div class="chk preset-builtin"><input type="radio" name="fPreset" id="fPresetOrigin" value="origin"><label for="fPresetOrigin">排查回源 <small>type = puller、勾选回源请求</small></label></div>
+      <div class="chk preset-builtin"><input type="radio" name="fPreset" id="fPresetOrigin" value="origin"><label for="fPresetOrigin">排查回源 <small>type = puller</small></label></div>
       <div id="presetUserList"></div>
       <div class="preset-actions">
         <button class="ghost" id="btnSaveCurrentPreset" type="button" title="把当前筛选、排序、分组、优先字段、排除字段保存为自定义预设">保存当前为预设</button>
@@ -3173,9 +3173,8 @@
       $('fType').value = 'player';
     } else if (name === 'origin') {
       restorePresetExtras();
-      // 排查回源：回源拉流请求
+      // 排查回源：回源拉流请求（不再限定 customersource = true）
       $('fType').value = 'puller';
-      $('fCustomerSource').checked = true;
     } else if (name.indexOf('user:') === 0) {
       // 用户自定义预设：把条件回填到左侧对应的筛选条件
       const key = name.slice('user:'.length);
@@ -4215,26 +4214,25 @@
     return (kv[key] || '').trim();
   }
 
-  /* 「排查回源」：用本行 upstreamrequestid + 当前页面的 day/hour/minute
-     （以及预设「排查回源」= type=puller + customersource）开一个新标签并自动执行 */
+  /* 「排查回源」：用本行 upstreamrequestid 开一个新标签并自动执行。
+     回源 SQL 的时间条件不再沿用当前页面：新标签会先用 requestid 查出该请求
+     真实所在的时间分区，再用查到的小时填充 SQL（预设「排查回源」= type=puller）。 */
   function traceOrigin() {
-    const reqid = detailValue('upstreamrequestid');
-    if (!reqid) {
+    const upreq = detailValue('upstreamrequestid');
+    if (!upreq) {
       setDetailHint('当前行没有 upstreamrequestid，无法排查回源', 'err');
       return;
     }
+    const reqid = detailValue('requestid');
     const params = {
-      requestid: reqid,
-      day: $('fDay').value.trim(),
-      hour: $('fHour').value.trim(),
-      hourMode: $('fHourMode').value,
-      hourEnd: $('fHourEnd').value.trim(),
-      minute: $('fMinute').value.trim(),
-      minuteMode: $('fMinuteMode').value,
-      minuteEnd: $('fMinuteEnd').value.trim(),
+      origintrace: '1',
+      requestid: upreq,
+      day: detailValue('day') || $('fDay').value.trim(),
+      ts: detailValue('ts'),
       preset: 'origin',
       autorun: '1',
-      title: '回源 ' + (reqid.length > 10 ? reqid.slice(0, 10) + '…' : reqid),
+      // 标签标题：<requestid>-<upstreamrequestid>-回源
+      title: (reqid ? reqid + '-' : '') + upreq + '-回源',
     };
     $('detailModal').classList.remove('show');
     // 顶层标签页由 iframe 通过 postMessage 新建标签；直接打开查询页时退化为新窗口
@@ -4377,7 +4375,7 @@
   }
 
   // 应用「排查回源」带来的 URL 参数；返回是否需要自动执行查询
-  function applyOriginTraceParams() {
+  async function applyOriginTraceParams() {
     const q = new URLSearchParams(location.search);
     if (q.get('autorun') !== '1') return false;
     const setVal = (id, v) => {
@@ -4393,13 +4391,160 @@
     if (q.get('hourMode')) $('fHourMode').value = q.get('hourMode');
     if (q.get('minuteMode')) $('fMinuteMode').value = q.get('minuteMode');
     syncRangeInputs();
-    // 预设「排查回源」：type = puller + customersource = true
+    // 预设「排查回源」：type = puller
     const preset = document.querySelector('input[name="fPreset"][value="origin"]');
     if (preset) preset.checked = true;
     state.activePreset = 'origin';
     applyPreset('origin');
+    syncRangeInputs();
     buildSQL();
+
+    // 「排查回源」：先用 requestid 查出该请求所在的时间分区，再用查到的 hour
+    // 填充回源 SQL（不使用来源页面的 hour，避免跨小时查不到回源请求）
+    if (q.get('origintrace') === '1' && q.get('requestid')) {
+      setStatus('正在按 requestid 获取时间分区...', 'running');
+      const fromTs = tsDayHour(q.get('ts') || '');
+      const hit = await fetchRequestHour(q.get('requestid'), [
+        dayForTable(q.get('day') || ''),
+        fromTs.day,
+      ]);
+      const hour = hit && hit.hour ? pad2(hit.hour) : fromTs.hour;
+      if (hour) {
+        $('fHour').value = hour;
+        $('fHourEnd').value = '';
+        $('fHourMode').value = 'eq';
+        // minute 也不沿用来源页面：回源请求可能落在同一小时内的任意分钟
+        $('fMinute').value = '';
+        $('fMinuteEnd').value = '';
+        $('fMinuteMode').value = 'eq';
+      }
+      // day 以查到的分区为准；查不到时用 ts 换算的日期兜底
+      const daySrc = (hit && hit.day) || '';
+      const dayVal = daySrc ? dayForTable(daySrc) : fromTs.day;
+      if (dayVal) $('fDay').value = dayVal;
+      syncRangeInputs();
+      buildSQL();
+    }
     return true;
+  }
+
+  /* 按 requestid 查询它所在的 day/hour（回源 SQL 的 hour 以查询结果为准）。
+     分区表必须带 day 过滤，避免全表扫描；回源请求可能跨天，因此按
+     「候选 day（来源行 day、ts 换算 day）→ 各自前一天 → 后一天」依次尝试。
+     返回 { day, hour }；查询失败或无结果返回 null。 */
+  async function fetchRequestHour(reqid, baseDays) {
+    const table = $('table').value;
+    if (!reqid || !table) return null;
+    // 窄表（ods_app_miku_streamd）没有 requestid/day/hour 分区列，直接跳过
+    if (currentIsNarrow()) return null;
+    const names = currentColumnNames(table);
+    if (names && (!names.has('requestid') || !names.has('hour'))) return null;
+    const catalog = $('catalog').value.trim();
+    const schema = $('schema').value.trim();
+    const parts = [];
+    if (catalog) parts.push(ident(catalog));
+    if (schema) parts.push(ident(schema));
+    parts.push(ident(table));
+    const from = parts.join('.');
+
+    const queryDay = async (dayVal) => {
+      const sql = 'SELECT day, hour\nFROM ' + from
+        + '\nWHERE 1 = 1\n  AND requestid = ' + sqlStr(reqid)
+        + '\n  AND day = ' + sqlStr(dayVal)
+        + '\nORDER BY hour ASC\nLIMIT 20';
+      const data = await postJSON('/api/v1/query', {
+        cluster: clusterName(),
+        catalog,
+        schema,
+        sql,
+        request_id: 'q_hour_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+      });
+      const cols = (data.columns || []).map((c) => (c || '').toLowerCase());
+      const hourIdx = cols.indexOf('hour');
+      const dayIdx = cols.indexOf('day');
+      const rows = data.rows || [];
+      if (hourIdx < 0 || !rows.length) return null;
+      return {
+        hour: cellText(rows[0][hourIdx]).trim(),
+        day: dayIdx >= 0 ? cellText(rows[0][dayIdx]).trim() : dayVal,
+      };
+    };
+
+    const bases = (Array.isArray(baseDays) ? baseDays : [baseDays])
+      .map((d) => dayForTable(d))
+      .filter(Boolean);
+    const seen = new Set();
+    const candidates = [];
+    bases.forEach((d) => {
+      shiftDays(d, 0, -1, 1).forEach((x) => {
+        if (!seen.has(x)) { seen.add(x); candidates.push(x); }
+      });
+    });
+    for (const d of candidates) {
+      try {
+        const hit = await queryDay(d);
+        if (hit && hit.hour) return hit;
+      } catch (e) { /* 单个分区查询失败继续尝试其它分区 */ }
+    }
+    return null;
+  }
+
+  // 以 baseDay（YYYYMMDD 或 YYYY-MM-DD）为基准偏移若干天，保持原格式
+  function shiftDays(baseDay, ...offsets) {
+    const raw = String(baseDay || '').trim();
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length !== 8) return [raw];
+    const y = Number(digits.slice(0, 4));
+    const m = Number(digits.slice(4, 6));
+    const d = Number(digits.slice(6, 8));
+    const dashed = raw.indexOf('-') >= 0 || currentIsNarrow();
+    const out = [];
+    offsets.forEach((off) => {
+      const t = new Date(Date.UTC(y, m - 1, d));
+      t.setUTCDate(t.getUTCDate() + off);
+      const s = '' + t.getUTCFullYear()
+        + String(t.getUTCMonth() + 1).padStart(2, '0')
+        + String(t.getUTCDate()).padStart(2, '0');
+      out.push(dashed ? s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8) : s);
+    });
+    return out;
+  }
+
+  // 把 day 统一成当前表的分区格式：窄表用 YYYY-MM-DD，宽表用 YYYYMMDD
+  function dayForTable(day) {
+    const raw = String(day || '').trim();
+    if (!raw) return '';
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length !== 8) return raw;
+    const ymd = digits.slice(0, 4) + '-' + digits.slice(4, 6) + '-' + digits.slice(6, 8);
+    if (currentIsNarrow()) return ymd;
+    return raw.indexOf('-') >= 0 ? digits : raw;
+  }
+
+  /* ts（纳秒/毫秒/秒时间戳）换算成北京时间的 day（YYYYMMDD）与 hour；无法解析时返回空串。 */
+  function tsDayHour(ts) {
+    const out = { day: '', hour: '' };
+    const n = Number(String(ts || '').trim());
+    if (!Number.isFinite(n) || n <= 0) return out;
+    const ms = n >= 1e15 ? n / 1e6 : (n >= 1e12 ? n : n * 1000);
+    const d = new Date(ms);
+    if (isNaN(d.getTime())) return out;
+    try {
+      const ymd = d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+      if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) out.day = ymd.replace(/-/g, '');
+      const h = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Shanghai', hour: '2-digit', hour12: false,
+      }).format(d);
+      if (/^\d{2}$/.test(h)) out.hour = h === '24' ? '00' : h;
+      else out.hour = String(d.getHours()).padStart(2, '0');
+    } catch (e) {
+      // 退化为本地时区
+      out.day = '' + d.getFullYear()
+        + String(d.getMonth() + 1).padStart(2, '0')
+        + String(d.getDate()).padStart(2, '0');
+      out.hour = String(d.getHours()).padStart(2, '0');
+    }
+    return out;
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -5233,8 +5378,8 @@
       if (rawlog.autorun) await runQuery();
       return;
     }
-    // 「排查回源」新标签：填充 requestid / day / hour / minute / 预设后自动执行
-    if (applyOriginTraceParams()) await runQuery();
+    // 「排查回源」新标签：按 requestid 取到 hour 后自动执行
+    if (await applyOriginTraceParams()) await runQuery();
   }
 
   init();
