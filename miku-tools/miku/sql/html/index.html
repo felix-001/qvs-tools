@@ -1287,7 +1287,6 @@
     presetRows: [],     // 预设回填到追加筛选的行，切预设时据此清理
     presetExtrasPrev: null, // 套用预设前的排序/分组/优先/排除，切回自定义时还原
     countStarGroup: 'none', // count(*) 勾选后的分组方式：none=总行数，checked=按勾选字段分组
-    idleReportWin: null,    // 点「执行查询」时同步预开的报表窗口（异步 window.open 会被弹窗拦截）
   };
 
   /* ---------------- 基础请求 ---------------- */
@@ -3650,9 +3649,6 @@
       return;
     }
 
-    // pipeline: 在用户点击的同步栈里先占一个报表窗口，否则异步 open 会被弹窗拦截
-    if (idleStreamOn()) preOpenIdleReport();
-
     const requestId = 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
     state.requestId = requestId;
     state.abortCtl = new AbortController();
@@ -3682,13 +3678,12 @@
       setStatus('返回 ' + (data.row_count || 0) + ' 行，耗时 '
         + (data.elapsed_ms != null ? data.elapsed_ms + ' ms' : '-'), 'ok');
       openChartTab(state.result);
-      // pipeline: 查询成功后按配置逐条排查 idle stream（默认自动弹出报表页）
+      // pipeline: 查询成功后按配置逐条排查 idle stream（完成后在页内新标签里展示报表）
       if (idleStreamOn()) {
         runIdleStreamPipeline(state.result, { cluster: clusterName() }).catch((err) => {
           const msg = 'idle stream 排查失败: ' + (err && err.message ? err.message : String(err));
           setStatus(msg, 'err');
           showToast(msg);
-          closeIdleReportWin();
         });
       }
     } catch (e) {
@@ -3702,7 +3697,6 @@
       } else {
         setStatus('查询失败: ' + e.message, 'err');
       }
-      closeIdleReportWin();
     } finally {
       state.abortCtl = null;
       state.requestId = '';
@@ -5078,7 +5072,7 @@
    *   2) 该 requestid 生命周期帧率折线（fps 数组取均值）
    *   3) 同一时刻同一节点其他 remote ip 的情况 → 用户网络问题 / 节点问题
    *   4) 回源（type=puller）原始数据 → 回源是否正常
-   * 并按「省份 + ISP」聚合 idle stream 出现情况。最终自动弹出报表页。
+   * 并按「省份 + ISP」聚合 idle stream 出现情况。完成后在页内新开一标签展示报表。
    * ================================================================ */
 
   function idleStreamOn() {
@@ -5497,7 +5491,6 @@
     const setHint = (msg) => { if (hint) hint.textContent = msg; };
     if (!result || !result.rows || !result.rows.length) {
       setHint('结果为空，跳过 idle stream 排查');
-      closeIdleReportWin();
       return;
     }
     const cols = result.columns || [];
@@ -5508,7 +5501,6 @@
       const msg = '结果缺少 requestid / ts 列，无法排查 idle stream（请勿在「排除字段」里排除它们）';
       setHint(msg);
       showToast(msg);
-      closeIdleReportWin();
       return;
     }
 
@@ -5549,7 +5541,6 @@
 
     if (!entries.length) {
       setHint('结果中没有可解析的时间戳，跳过 idle stream 排查');
-      closeIdleReportWin();
       return;
     }
 
@@ -5606,96 +5597,53 @@
       + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   }
 
-  /* ---------------- 报表：新标签页 ---------------- */
-  function idleReportParams(reportId) {
-    return { idleReport: '1', reportId: reportId, title: 'idle stream 排查报表' };
-  }
-
-  function idleReportURL(reportId) {
-    const base = location.origin + location.pathname;
-    return base + '?' + new URLSearchParams(idleReportParams(reportId)).toString();
-  }
-
+  /* ---------------- 报表：页内新标签 ---------------- */
   /*
-   * 预开报表窗口：window.open 必须在用户点击的同步栈里执行，否则会被浏览器弹窗拦截。
-   * 排查是异步的（几百条 SQL），等排查结束再 open 一定会被拦，所以点「执行查询」时先占一个空窗口。
+   * 报表在顶层页面的标签栏里新开一个标签承载（和「新建查询」同一套机制），
+   * 不再弹浏览器新窗口，也不再有「正在排查」的占位页。
+   * 报表数据写进 sessionStorage，同一顶层上下文里的新 iframe 直接就能读到。
    */
-  function preOpenIdleReport() {
-    if (state.idleReportWin && !state.idleReportWin.closed) return state.idleReportWin;
-    let win = null;
-    try { win = window.open('', '_blank'); } catch (e) { win = null; }
-    state.idleReportWin = win || null;
-    if (!win) return null;
-    try {
-      win.document.title = 'idle stream 排查报表';
-      const doc = win.document;
-      if (doc && doc.body) {
-        doc.body.style.margin = '0';
-        const tip = doc.createElement('div');
-        tip.setAttribute('style', 'padding:28px;color:#555;font:14px/1.8 Arial,sans-serif');
-        tip.textContent = '正在排查 idle stream，请稍候……排查完成后本页会自动展示报表。';
-        doc.body.innerHTML = '';
-        doc.body.appendChild(tip);
-      }
-    } catch (e) { /* ignore */ }
-    return win;
+  function idleReportTabParams(reportId, title) {
+    return {
+      idleReport: '1',
+      reportId: reportId,
+      title: title || 'idle stream 排查报表',
+    };
   }
 
-  // 查询失败时把预开的空白窗口收掉，别留一个“正在排查”的空壳
-  function closeIdleReportWin() {
-    const win = state.idleReportWin;
-    state.idleReportWin = null;
-    if (win && !win.closed) {
-      try { win.close(); } catch (e) { /* ignore */ }
+  // 请求顶层页面新开一个页内标签（查询界面始终跑在 iframe 里）
+  function requestIdleReportTab(reportId, title) {
+    const params = idleReportTabParams(reportId, title);
+    let embedded = false;
+    try { embedded = (window.self !== window.top); } catch (e) { embedded = true; }
+    if (embedded) {
+      try {
+        window.parent.postMessage({ type: 'miku:new-tab', params: params }, location.origin);
+        return true;
+      } catch (e) { /* 落到下面 */ }
     }
+    // 兜底：非内嵌场景直接跳转到报表页
+    location.href = location.origin + location.pathname + '?' + new URLSearchParams(params).toString();
+    return true;
   }
 
   function openIdleReport(report) {
     const id = 'ir' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-    const json = JSON.stringify(report);
     const key = 'miku-idle-report-' + id;
-
-    // 1) 写本页 sessionStorage：新开的窗口会克隆一份，作为常规通道
     let stored = false;
     try {
-      sessionStorage.setItem(key, json);
+      sessionStorage.setItem(key, JSON.stringify(report));
       sessionStorage.setItem('miku-idle-report-last', id);
       stored = true;
     } catch (e) { stored = false; }
-
-    const url = idleReportURL(id);
-
-    // 2) 优先复用点击时预开的窗口：直接写它自己的 sessionStorage / window.name（无配额限制）
-    const win = state.idleReportWin;
-    state.idleReportWin = null;
-    if (win && !win.closed) {
-      let ok = stored;
-      try {
-        win.sessionStorage.setItem(key, json);
-        win.sessionStorage.setItem('miku-idle-report-last', id);
-        ok = true;
-      } catch (e) { /* 配额不足，退回 window.name */ }
-      try { win.name = json; ok = true; } catch (e) { /* ignore */ }
-      if (!ok) {
-        showToast('报表数据过大，浏览器无法暂存，请调小「最大遍历条数」');
-        return false;
-      }
-      try {
-        win.location.replace(url);
-        return true;
-      } catch (e) { /* 落到下面重新开窗 */ }
-    }
     if (!stored) {
       showToast('报表数据过大，浏览器无法暂存（超出 sessionStorage 配额），请调小「最大遍历条数」');
       return false;
     }
-    // 3) 兜底：直接开新窗口（此时数据已写入 sessionStorage，新窗口会克隆到）
-    const w = window.open(url, '_blank');
-    if (!w) {
-      showToast('报表窗口被浏览器拦截，请允许本站弹出窗口，或点「打开上次排查报告」');
-      return false;
-    }
-    return true;
+    // 标签标题带上报表生成时间，多个报表并存时便于区分
+    const hhmm = String(report.generatedAt || '').slice(11, 16);
+    const title = hhmm ? 'idle 排查 ' + hhmm : 'idle stream 排查报表';
+    return requestIdleReportTab(id, title);
   }
 
   function reopenIdleReport() {
@@ -5705,8 +5653,19 @@
       showToast('还没有生成过 idle stream 排查报表');
       return;
     }
-    const w = window.open(idleReportURL(id), '_blank');
-    if (!w) showToast('报表窗口被浏览器拦截，请允许本站弹出窗口');
+    let raw = null;
+    try { raw = sessionStorage.getItem('miku-idle-report-' + id); } catch (e) { raw = null; }
+    if (!raw) {
+      showToast('上次的排查报表数据已失效（浏览器可能清理了 sessionStorage），请重新执行排查');
+      return;
+    }
+    let title = 'idle stream 排查报表';
+    try {
+      const parsed = JSON.parse(raw);
+      const hhmm = String((parsed && parsed.generatedAt) || '').slice(11, 16);
+      if (hhmm) title = 'idle 排查 ' + hhmm;
+    } catch (e) { /* 用默认标题 */ }
+    requestIdleReportTab(id, title);
   }
 
   function idleEsc(v) {
@@ -5789,9 +5748,10 @@
       parts.push('<div class="ir-empty ir-bad">' + idleEsc(item.errors.join('；')) + '</div>');
     }
 
-    // 1/2. 折线图
-    const bw = idleLineData(item.data.mbps, 'mbps');
-    const fps = idleLineData(item.data.fps, 'fps');
+    // 1/2. 折线图（data 缺失时按空数据渲染，不要因为历史/异常报表结构直接抛错）
+    const data = item.data || {};
+    const bw = idleLineData(data.mbps, 'mbps');
+    const fps = idleLineData(data.fps, 'fps');
     const bwIdx = chartSpecs.push({ title: '码率（Mbps，outgoingbandwidth 均值×8/1e6）', x: bw.x, y: bw.y, unit: 'Mbps' }) - 1;
     const fpsIdx = chartSpecs.push({ title: '帧率（fps 均值，已剔除 0）', x: fps.x, y: fps.y, unit: 'fps' }) - 1;
     parts.push('<div class="ir-sec"><h4>1. 该 requestid 生命周期码率'
@@ -5946,20 +5906,6 @@
       const raw = sessionStorage.getItem('miku-idle-report-' + reportId);
       if (raw) report = JSON.parse(raw);
     } catch (e) { report = null; }
-
-    // 兜底通道：报表数据超出了 sessionStorage 配额时，查询页会把它写进新窗口的 window.name
-    if (!report) {
-      const nm = String(window.name || '');
-      if (nm.charAt(0) === '{') {
-        try {
-          const parsed = JSON.parse(nm);
-          if (parsed && parsed.items) {
-            report = parsed;
-            try { window.name = ''; } catch (e) { /* ignore */ }
-          }
-        } catch (e) { /* 不是报表数据，忽略 */ }
-      }
-    }
 
     const shell = document.createElement('div');
     shell.id = 'idleReportShell';
@@ -6239,7 +6185,20 @@
       if (frame) {
         // 先清空 src 再移除，避免 iframe 内的挂在请求继续占用资源
         const iframe = frame.querySelector('iframe');
-        if (iframe) { try { iframe.src = 'about:blank'; } catch (e) { /* ignore */ } }
+        if (iframe) {
+          // 报表标签：顺手把它的报表数据从 sessionStorage 里删掉，避免越攒越多
+          // 但保留「上次排查报告」指向的那一份，否则「打开上次排查报告」会失效
+          try {
+            const u = new URL(iframe.src, location.href);
+            const rid = u.searchParams.get('reportId');
+            const isReport = u.searchParams.get('idleReport') === '1';
+            const last = sessionStorage.getItem('miku-idle-report-last') || '';
+            if (isReport && rid && rid !== last) {
+              sessionStorage.removeItem('miku-idle-report-' + rid);
+            }
+          } catch (e) { /* ignore */ }
+          try { iframe.src = 'about:blank'; } catch (e) { /* ignore */ }
+        }
         frame.remove();
       }
       tabs.splice(idx, 1);
