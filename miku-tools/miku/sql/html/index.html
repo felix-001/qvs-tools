@@ -5093,6 +5093,7 @@
    *   1) 该 requestid 生命周期码率折线（每个打点对 outgoingbandwidth 数组取均值 → Mbps）
    *   2) 该 requestid 生命周期帧率折线（每个打点对 fps 数组取均值）
    *   3) 同一时刻同一节点其他 remote ip 的情况 → 用户网络问题 / 节点问题
+   *      （同省份+ISP 另有 ≥2 个 IP 的 sendbytes/outgoingbandwidth 不为空，也判为单个用户网络问题）
    *   4) 回源（type=puller）原始数据 → 回源是否正常
    * 并按「省份 + ISP」聚合 idle stream 出现情况。完成后在页内新开一标签展示报表。
    * ================================================================ */
@@ -5290,8 +5291,10 @@
     if (e.nodeid) originConds.push('nodeid = ' + sqlStr(e.nodeid));
     if (e.appname) originConds.push('appname = ' + sqlStr(e.appname));
     if (e.streamname) originConds.push('streamname = ' + sqlStr(e.streamname));
+    const timeExpr = "from_unixtime(ts / 1000000000.0) AT TIME ZONE 'Asia/Shanghai' AS time";
     const originSQL = [
-      'SELECT *,',
+      'SELECT ' + timeExpr + ',',
+      '       *,',
       '       CARDINALITY(FILTER(CAST(incomingbandwidth AS ARRAY(BIGINT)), x -> x > 0)) AS incoming_pos_samples,',
       '       CARDINALITY(FILTER(CAST(outgoingbandwidth AS ARRAY(BIGINT)), x -> x > 0)) AS outgoing_pos_samples',
       'FROM ' + from,
@@ -5311,11 +5314,13 @@
     if (e.streamname) otherConds.push('streamname = ' + sqlStr(e.streamname));
     const ipExpr = 'COALESCE(' + REMOTE_IP_EXPR + ', remoteaddr)';
     const otherSQL = [
-      'SELECT *,',
+      'SELECT ' + timeExpr + ',',
+      '       *,',
       '       ' + ipExpr + ' AS remote_ip,',
       // 表本身已有 region/isp（多为空），别名必须错开，否则 idleColIdx 会命中空列
       '       ipresolve(' + ipExpr + ", 'region') AS remote_region,",
-      '       ipresolve(' + ipExpr + ", 'isp') AS remote_isp",
+      '       ipresolve(' + ipExpr + ", 'isp') AS remote_isp,",
+      '       CARDINALITY(FILTER(CAST(outgoingbandwidth AS ARRAY(BIGINT)), x -> x > 0)) AS outgoing_pos_samples',
       'FROM ' + from,
       'WHERE ' + otherConds.join('\n  AND '),
       'ORDER BY ts',
@@ -5391,6 +5396,8 @@
       day: e.dayOverride || e.clock.day,
       sendbytes: e.sendbytes,
       recvbytes: e.recvbytes,
+      region: e.region || '',
+      isp: e.isp || '',
       errors: [],
       sqls: {},
       data: {},
@@ -5458,8 +5465,23 @@
     const cStatus = idleColIdx(pRes.columns, 'status');
     const cSend = idleColIdx(pRes.columns, 'sendbytes');
     const cRecv = idleColIdx(pRes.columns, 'recvbytes');
+    const cOutPos = idleColIdx(pRes.columns, 'outgoing_pos_samples');
+    const cOutBw = idleColIdx(pRes.columns, 'outgoingbandwidth');
     const cReg = idleColIdxLast(pRes.columns, 'remote_region', 'region');
     const cIsp = idleColIdxLast(pRes.columns, 'remote_isp', 'isp');
+    const outgoingPos = (r) => {
+      if (cOutPos >= 0) {
+        const n = Number(r[cOutPos] == null ? 0 : r[cOutPos]);
+        if (n > 0) return n;
+      }
+      const v = cOutBw >= 0 ? r[cOutBw] : null;
+      if (!Array.isArray(v)) return 0;
+      let n = 0;
+      for (let i = 0; i < v.length; i++) {
+        if (Number(v[i]) > 0) n += 1;
+      }
+      return n;
+    };
     const ipMap = new Map();
     pRes.rows.forEach((r, ri) => {
       const ip = String(r[cIp] == null ? '' : r[cIp]);
@@ -5468,14 +5490,16 @@
       const status = String(r[cStatus] == null ? '' : r[cStatus]);
       const send = Number(r[cSend] == null ? 0 : r[cSend]);
       const recv = Number(r[cRecv] == null ? 0 : r[cRecv]);
+      const outBw = outgoingPos(r);
       let a = ipMap.get(ip);
       if (!a) {
-        a = { ip: ip, region: region, isp: isp, idle: 0, send: 0, recv: 0, rows: 0, rowIndexes: [] };
+        a = { ip: ip, region: region, isp: isp, idle: 0, send: 0, recv: 0, outBw: 0, rows: 0, rowIndexes: [] };
         ipMap.set(ip, a);
       }
       a.rows += 1;
       a.send += send;
       a.recv += recv;
+      a.outBw += outBw;
       if (status === 'idle stream') a.idle += 1;
       a.rowIndexes.push(ri);
       if (!a.region && region) a.region = region;
@@ -5529,22 +5553,43 @@
       return;
     }
     if (idleIps.length <= 1) {
-      const othersActive = ips.some((x) => x.idle === 0 && (x.send > 0 || x.recv > 0));
+      const othersActive = ips.some((x) => x.idle === 0 && (x.send > 0 || x.recv > 0 || x.outBw > 0));
       if (othersActive) {
         item.nodeVerdict = 'user';
         item.nodeText = '用户网络问题：其他 remote ip 有流量，仅当前 remote ip（'
           + item.remoteIp + '）处于 idle stream';
-      } else {
-        item.nodeVerdict = 'unknown';
-        item.nodeText = '未判定：其他 remote ip 也没有明显流量（sendbytes/recvbytes 均为 0），'
-          + '无法区分是节点问题还是用户问题';
+        return;
       }
+    }
+    // 同省份+运营商对照：其他 IP 中至少 2 个 sendbytes/outgoingbandwidth 不为空 → 单个用户网络问题
+    const curIp = String(item.remoteIp || '');
+    const cur = ips.find((x) => x.ip === curIp) || null;
+    const curRegion = (cur && cur.region) || item.region || '';
+    const curIsp = (cur && cur.isp) || item.isp || '';
+    if (curRegion && curIsp) {
+      const samePeers = ips.filter((x) => x.ip !== curIp
+        && x.region === curRegion
+        && x.isp === curIsp
+        && (x.send > 0 || x.outBw > 0));
+      if (samePeers.length >= 2) {
+        item.nodeVerdict = 'user';
+        item.nodeText = '用户网络问题：与当前 idle stream 同省份+运营商（'
+          + curRegion + ' ' + curIsp + '）另有 ' + samePeers.length
+          + ' 个 IP 的 sendbytes/outgoingbandwidth 不为空，判定为单个用户网络问题';
+        return;
+      }
+    }
+    if (idleIps.length <= 1) {
+      item.nodeVerdict = 'unknown';
+      item.nodeText = '未判定：其他 remote ip 也没有明显流量（sendbytes/outgoingbandwidth 均为空），'
+        + '无法区分是节点问题还是用户问题';
       return;
     }
     item.nodeVerdict = 'unknown';
     item.nodeText = '未判定：idle stream 占比 ' + Math.round(ratio * 100)
       + '%（未超过 60% 的节点问题阈值），且有 ' + idleIps.length
-      + ' 个 IP 出现 idle stream，既不能判为节点问题，也不能归为单一用户问题';
+      + ' 个 IP 出现 idle stream；同省份+运营商对照不足 2 个有流量 IP，'
+      + '既不能判为节点问题，也不能归为单一用户问题';
   }
 
   async function runIdleStreamPipeline(result, opts) {
@@ -5597,6 +5642,8 @@
         dayOverride: rowDay || '',
         sendbytes: Number(get(row, 'sendbytes') || 0),
         recvbytes: Number(get(row, 'recvbytes') || 0),
+        region: str(get(row, 'remote-region') || get(row, 'remote_region') || get(row, 'region')),
+        isp: str(get(row, 'remote-isp') || get(row, 'remote_isp') || get(row, 'isp')),
       });
     });
 
@@ -5985,14 +6032,14 @@
     if (oth.ips.length) {
       othInner += '<div class="ir-hint">双击某一行展开该 IP 的原始记录子表；子表再双击某一行打开详情</div>';
       const head = '<tr><th>remote ip</th><th>省份</th><th>运营商</th><th>记录数</th>'
-        + '<th>idle 记录数</th><th>sendbytes 合计</th><th>recvbytes 合计</th></tr>';
+        + '<th>idle 记录数</th><th>sendbytes 合计</th><th>outgoing 正样本</th><th>recvbytes 合计</th></tr>';
       const body = oth.ips.map((x, i) => '<tr class="' + (x.ip === item.remoteIp ? 'ir-cur' : '')
         + '" data-ir-expand="ip" data-item="' + item.no + '" data-idx="' + i + '"'
         + ' title="双击展开该 IP 的原始记录">'
         + '<td>' + idleEsc(x.ip) + (x.ip === item.remoteIp ? ' <b>(当前)</b>' : '') + '</td>'
         + '<td>' + idleEsc(x.region) + '</td><td>' + idleEsc(x.isp) + '</td>'
         + '<td>' + x.rows + '</td><td>' + x.idle + '</td>'
-        + '<td>' + x.send + '</td><td>' + x.recv + '</td></tr>').join('');
+        + '<td>' + x.send + '</td><td>' + (x.outBw || 0) + '</td><td>' + x.recv + '</td></tr>').join('');
       othInner += '<div class="ir-table-wrap"><table class="ir-table"><thead>' + head
         + '</thead><tbody>' + body + '</tbody></table></div>';
     } else {
