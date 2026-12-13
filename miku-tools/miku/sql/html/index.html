@@ -519,13 +519,35 @@
   .ir-table td.ir-wrap, .ir-table th.ir-wrap { white-space:normal; word-break:break-all; }
   .ir-table-sub { font-size:11px; }
   .ir-det-row > td { background:#fbfcfe; }
+  .ir-sub-row > td { background:#f7f9fc; padding:8px; }
   .ir-link { border:none; background:none; color:#0d6efd; cursor:pointer; text-decoration:underline; padding:0; font:inherit; }
   .ir-item { background:#fff; border:1px solid #e3e6ea; border-radius:8px; margin-bottom:10px; }
   .ir-item > summary { cursor:pointer; padding:10px 14px; font-size:13px; outline:none; }
   .ir-item > summary:hover { background:#f7f9fb; }
   .ir-item-title { font-weight:600; color:#0d6efd; }
   .ir-item-body { padding:4px 14px 14px; border-top:1px solid #eceff3; }
-  .ir-sec { margin-top:14px; }
+  .ir-sec {
+    margin-top:12px; border:1px solid #eceff3; border-radius:6px; background:#fafbfc;
+  }
+  .ir-sec > summary {
+    cursor:pointer; padding:8px 10px; font-size:13px; color:#0d6efd; font-weight:600;
+    list-style:none; outline:none;
+  }
+  .ir-sec > summary::-webkit-details-marker { display:none; }
+  .ir-sec > summary::before { content:'▶ '; font-size:10px; color:#889; }
+  .ir-sec[open] > summary::before { content:'▼ '; }
+  .ir-sec > summary:hover { background:#f0f5ff; }
+  .ir-sec-body { padding:8px 10px 12px; border-top:1px solid #eceff3; background:#fff; }
+  .ir-why { margin-left:8px; color:#5a6472; font-weight:400; font-size:12px; }
+  .ir-hint { color:#888; font-size:11px; margin:0 0 6px; }
+  .ir-table tr[data-ir-expand], .ir-table tr[data-ir-detail] { cursor:pointer; user-select:none; }
+  .ir-table tr[data-ir-expand]:hover, .ir-table tr[data-ir-detail]:hover { background:#eef6ff; }
+  .ir-table tr.ir-open { background:#e8f1ff; }
+  .ir-modal {
+    display:none; position:fixed; inset:0; z-index:200;
+    background:rgba(0,0,0,.45); overflow:auto;
+  }
+  .ir-modal.show { display:block; }
   .ir-kv { display:flex; gap:16px; flex-wrap:wrap; color:#555; font-size:12px; margin-top:8px; }
   .ir-note { padding:6px 10px; border-radius:5px; font-size:12px; margin-bottom:8px; }
   .ir-note.ir-bad, .ir-badge.ir-bad { background:#fdecea; color:#c62828; }
@@ -5068,8 +5090,8 @@
    * pipeline：排查 idle stream
    * ----------------------------------------------------------------
    * 查询成功后，按「最大遍历条数」逐条做四件事：
-   *   1) 该 requestid 生命周期码率折线（outgoingbandwidth 数组取均值 → Mbps）
-   *   2) 该 requestid 生命周期帧率折线（fps 数组取均值）
+   *   1) 该 requestid 生命周期码率折线（每个打点对 outgoingbandwidth 数组取均值 → Mbps）
+   *   2) 该 requestid 生命周期帧率折线（每个打点对 fps 数组取均值）
    *   3) 同一时刻同一节点其他 remote ip 的情况 → 用户网络问题 / 节点问题
    *   4) 回源（type=puller）原始数据 → 回源是否正常
    * 并按「省份 + ISP」聚合 idle stream 出现情况。完成后在页内新开一标签展示报表。
@@ -5269,8 +5291,7 @@
     if (e.appname) originConds.push('appname = ' + sqlStr(e.appname));
     if (e.streamname) originConds.push('streamname = ' + sqlStr(e.streamname));
     const originSQL = [
-      'SELECT nodeid, localaddr, remoteaddr, type, status, request, requestid,',
-      '       sendbytes, recvbytes, totalsendbytes, totalrecvbytes,',
+      'SELECT *,',
       '       CARDINALITY(FILTER(CAST(incomingbandwidth AS ARRAY(BIGINT)), x -> x > 0)) AS incoming_pos_samples,',
       '       CARDINALITY(FILTER(CAST(outgoingbandwidth AS ARRAY(BIGINT)), x -> x > 0)) AS outgoing_pos_samples',
       'FROM ' + from,
@@ -5290,20 +5311,15 @@
     if (e.streamname) otherConds.push('streamname = ' + sqlStr(e.streamname));
     const ipExpr = 'COALESCE(' + REMOTE_IP_EXPR + ', remoteaddr)';
     const otherSQL = [
-      'SELECT ' + ipExpr + ' AS remote_ip,',
-      '       ipresolve(' + ipExpr + ", 'region') AS region,",
-      '       ipresolve(' + ipExpr + ", 'isp') AS isp,",
-      '       COUNT(*) AS rows_cnt,',
-      "       SUM(CASE WHEN status = 'idle stream' THEN 1 ELSE 0 END) AS idle_cnt,",
-      '       SUM(COALESCE(sendbytes, 0)) AS sendbytes_sum,',
-      '       SUM(COALESCE(recvbytes, 0)) AS recvbytes_sum,',
-      '       SUM(COALESCE(totalsendbytes, 0)) AS totalsendbytes_sum,',
-      '       SUM(COALESCE(totalrecvbytes, 0)) AS totalrecvbytes_sum',
+      'SELECT *,',
+      '       ' + ipExpr + ' AS remote_ip,',
+      // 表本身已有 region/isp（多为空），别名必须错开，否则 idleColIdx 会命中空列
+      '       ipresolve(' + ipExpr + ", 'region') AS remote_region,",
+      '       ipresolve(' + ipExpr + ", 'isp') AS remote_isp",
       'FROM ' + from,
       'WHERE ' + otherConds.join('\n  AND '),
-      'GROUP BY 1, 2, 3',
-      'ORDER BY idle_cnt DESC, rows_cnt DESC',
-      'LIMIT 500',
+      'ORDER BY ts',
+      'LIMIT 2000',
     ].join('\n');
 
     // ---- 3)/4) 该 requestid 生命周期：码率 / 帧率 ----
@@ -5317,24 +5333,24 @@
     // 上界直接用条目原始 ts（纳秒原值），不要走 ms 往返，否则会丢末 3 位把本条目自己排除
     lifeConds.push('ts <= ' + idleTsNs(e.ts, tsMs));
     const bwSQL = [
-      "SELECT date_trunc('minute', from_unixtime(ts / 1000000000) AT TIME ZONE 'Asia/Shanghai') AS ts_m,",
+      'SELECT ts,',
       '       ROUND(AVG(bw) * 8.0 / 1000 / 1000, 1) AS mbps,',
       '       COUNT(*) AS samples',
       'FROM ' + from,
       'CROSS JOIN UNNEST(outgoingbandwidth) AS u(bw)',
       'WHERE ' + lifeConds.join('\n  AND '),
-      'GROUP BY 1',
-      'ORDER BY 1',
+      'GROUP BY ts',
+      'ORDER BY ts',
     ].join('\n');
     const fpsSQL = [
-      "SELECT date_trunc('minute', from_unixtime(ts / 1000000000) AT TIME ZONE 'Asia/Shanghai') AS ts_m,",
-      '       ROUND(AVG(f), 1) AS fps',
+      'SELECT ts,',
+      '       ROUND(AVG(f), 1) AS fps,',
+      '       COUNT(*) AS samples',
       'FROM ' + from,
       'CROSS JOIN UNNEST(fps) AS u(f)',
       'WHERE ' + lifeConds.join('\n  AND '),
-      '  AND f > 0',
-      'GROUP BY 1',
-      'ORDER BY 1',
+      'GROUP BY ts',
+      'ORDER BY ts',
     ].join('\n');
 
     return { origin: originSQL, others: otherSQL, mbps: bwSQL, fps: fpsSQL };
@@ -5343,6 +5359,21 @@
   function idleColIdx(cols, name) {
     const want = String(name).toLowerCase();
     return (cols || []).findIndex((c) => String(c == null ? '' : c).toLowerCase() === want);
+  }
+
+  // SELECT * 后再追加同名计算列时，取最后一列（ipresolve 别名）
+  function idleColIdxLast(cols, preferred, fallback) {
+    const names = preferred ? [preferred] : [];
+    if (fallback) names.push(fallback);
+    for (let n = 0; n < names.length; n++) {
+      const want = String(names[n]).toLowerCase();
+      let idx = -1;
+      (cols || []).forEach((c, i) => {
+        if (String(c == null ? '' : c).toLowerCase() === want) idx = i;
+      });
+      if (idx >= 0) return idx;
+    }
+    return -1;
   }
 
   async function idleAnalyzeEntry(e, sem) {
@@ -5356,6 +5387,7 @@
       remoteIp: e.remoteIp,
       status: e.status,
       timeText: e.clock.text,
+      tsRaw: String(e.ts == null ? '' : e.ts),
       day: e.dayOverride || e.clock.day,
       sendbytes: e.sendbytes,
       recvbytes: e.recvbytes,
@@ -5374,16 +5406,18 @@
       item.sqls[key] = { label: label, sql: sql };
       try {
         const r = await idleRunSQL(sql, sem);
-        // 控制体积：sessionStorage 有配额，报表只需要展示用的样本
-        const cap = key === 'origin' ? 50 : 200;
-        if (r.rows.length > cap) {
-          item.data[key] = { sql: sql, columns: r.columns, rows: r.rows.slice(0, cap), truncated: r.rows.length - cap };
-        } else {
-          item.data[key] = r;
-        }
+        // 原始行要留给子表/详情；条数上限只是防单条查询把内存打爆
+        const capMap = { origin: 50, others: 2000, mbps: 2000, fps: 2000 };
+        const cap = capMap[key] || 200;
+        const rows = r.rows.length > cap ? r.rows.slice(0, cap) : r.rows;
+        item.data[key] = {
+          columns: r.columns,
+          rows: rows,
+          truncated: r.rows.length > cap ? r.rows.length - cap : 0,
+        };
       } catch (err) {
         item.errors.push(label + '失败: ' + (err && err.message ? err.message : String(err)));
-        item.data[key] = { sql: sql, columns: [], rows: [] };
+        item.data[key] = { columns: [], rows: [], truncated: 0 };
       }
     };
     await Promise.all([
@@ -5404,7 +5438,7 @@
     const oTRecv = idleColIdx(oRes.columns, 'totalrecvbytes');
     if (!oRes.rows.length) {
       item.originBad = null;
-      item.originNote = '同一分钟未查到回源记录（type=puller），无法判定';
+      item.originNote = '未判定：同一分钟未查到回源记录（type=puller），缺少对照样本，无法判断回源是否异常';
     } else {
       const anyFlow = oRes.rows.some((r) => {
         const a = Number(r[oRecv] == null ? 0 : r[oRecv]);
@@ -5418,50 +5452,74 @@
         : '回源正常：同一分钟回源记录有数据';
     }
 
-    // ---- 同一时刻其他 remote ip ----
+    // ---- 同一时刻其他 remote ip（原始行本地聚合）----
     const pRes = item.data.others || { columns: [], rows: [] };
     const cIp = idleColIdx(pRes.columns, 'remote_ip');
-    const cIdle = idleColIdx(pRes.columns, 'idle_cnt');
-    const cSend = idleColIdx(pRes.columns, 'sendbytes_sum');
-    const cRecv = idleColIdx(pRes.columns, 'recvbytes_sum');
-    const cRows = idleColIdx(pRes.columns, 'rows_cnt');
-    const cReg = idleColIdx(pRes.columns, 'region');
-    const cIsp = idleColIdx(pRes.columns, 'isp');
-    const ips = pRes.rows.map((r) => ({
-      ip: String(r[cIp] == null ? '' : r[cIp]),
-      region: String(r[cReg] == null ? '' : r[cReg]),
-      isp: String(r[cIsp] == null ? '' : r[cIsp]),
-      idle: Number(r[cIdle] == null ? 0 : r[cIdle]),
-      send: Number(r[cSend] == null ? 0 : r[cSend]),
-      recv: Number(r[cRecv] == null ? 0 : r[cRecv]),
-      rows: Number(r[cRows] == null ? 0 : r[cRows]),
-    }));
+    const cStatus = idleColIdx(pRes.columns, 'status');
+    const cSend = idleColIdx(pRes.columns, 'sendbytes');
+    const cRecv = idleColIdx(pRes.columns, 'recvbytes');
+    const cReg = idleColIdxLast(pRes.columns, 'remote_region', 'region');
+    const cIsp = idleColIdxLast(pRes.columns, 'remote_isp', 'isp');
+    const ipMap = new Map();
+    pRes.rows.forEach((r, ri) => {
+      const ip = String(r[cIp] == null ? '' : r[cIp]);
+      const region = String(r[cReg] == null ? '' : r[cReg]);
+      const isp = String(r[cIsp] == null ? '' : r[cIsp]);
+      const status = String(r[cStatus] == null ? '' : r[cStatus]);
+      const send = Number(r[cSend] == null ? 0 : r[cSend]);
+      const recv = Number(r[cRecv] == null ? 0 : r[cRecv]);
+      let a = ipMap.get(ip);
+      if (!a) {
+        a = { ip: ip, region: region, isp: isp, idle: 0, send: 0, recv: 0, rows: 0, rowIndexes: [] };
+        ipMap.set(ip, a);
+      }
+      a.rows += 1;
+      a.send += send;
+      a.recv += recv;
+      if (status === 'idle stream') a.idle += 1;
+      a.rowIndexes.push(ri);
+      if (!a.region && region) a.region = region;
+      if (!a.isp && isp) a.isp = isp;
+    });
+    const ips = Array.from(ipMap.values()).sort((a, b) => (b.idle - a.idle) || (b.rows - a.rows));
     const idleIps = ips.filter((x) => x.idle > 0);
     const ratio = ips.length ? idleIps.length / ips.length : 0;
     item.others = { ips: ips, idleIps: idleIps.length, totalIps: ips.length, ratio: ratio };
 
-    // ---- 省份 + ISP 聚合（用同一份数据本地聚合，不额外发查询）----
+    // ---- 省份 + ISP 聚合（用同一份原始行本地聚合）----
     const agg = new Map();
-    ips.forEach((x) => {
-      const region = x.region || '(未知省份)';
-      const isp = x.isp || '(未知运营商)';
+    pRes.rows.forEach((r, ri) => {
+      const region = String(r[cReg] == null ? '' : r[cReg]) || '(未知省份)';
+      const isp = String(r[cIsp] == null ? '' : r[cIsp]) || '(未知运营商)';
+      const status = String(r[cStatus] == null ? '' : r[cStatus]);
+      const ip = String(r[cIp] == null ? '' : r[cIp]);
       const key = region + '|||' + isp;
       let a = agg.get(key);
       if (!a) {
-        a = { region: region, isp: isp, idle: 0, total: 0, ips: [] };
+        a = { region: region, isp: isp, idle: 0, total: 0, ipSet: new Set(), rowIndexes: [] };
         agg.set(key, a);
       }
-      a.idle += x.idle;
-      a.total += x.rows;
-      a.ips.push(x);
+      a.total += 1;
+      if (status === 'idle stream') a.idle += 1;
+      if (ip) a.ipSet.add(ip);
+      a.rowIndexes.push(ri);
     });
-    item.regionIsp = Array.from(agg.values())
-      .sort((a, b) => (b.idle - a.idle) || (b.total - a.total));
+    item.regionIsp = Array.from(agg.values()).map((a) => ({
+      region: a.region,
+      isp: a.isp,
+      idle: a.idle,
+      total: a.total,
+      ipCount: a.ipSet.size,
+      rowIndexes: a.rowIndexes,
+    })).sort((a, b) => (b.idle - a.idle) || (b.total - a.total));
 
     // ---- 节点 / 用户判定 ----
+    const othersFailed = (item.errors || []).some((msg) => String(msg).indexOf('其他 remote ip') >= 0);
     if (!ips.length) {
       item.nodeVerdict = 'unknown';
-      item.nodeText = '同一时刻该节点无其他 remote ip 数据，无法判定';
+      item.nodeText = othersFailed
+        ? '未判定：其他 remote ip 查询失败，缺少对照数据，无法区分节点问题与用户问题'
+        : '未判定：同一时刻该节点无其他 remote ip 数据，缺少对照样本，无法区分节点问题与用户问题';
       return;
     }
     if (ratio > 0.6) {
@@ -5478,12 +5536,15 @@
           + item.remoteIp + '）处于 idle stream';
       } else {
         item.nodeVerdict = 'unknown';
-        item.nodeText = '其他 remote ip 也没有明显流量，无法判定';
+        item.nodeText = '未判定：其他 remote ip 也没有明显流量（sendbytes/recvbytes 均为 0），'
+          + '无法区分是节点问题还是用户问题';
       }
       return;
     }
     item.nodeVerdict = 'unknown';
-    item.nodeText = 'idle stream 占比 ' + Math.round(ratio * 100) + '%，未超过 60%';
+    item.nodeText = '未判定：idle stream 占比 ' + Math.round(ratio * 100)
+      + '%（未超过 60% 的节点问题阈值），且有 ' + idleIps.length
+      + ' 个 IP 出现 idle stream，既不能判为节点问题，也不能归为单一用户问题';
   }
 
   async function runIdleStreamPipeline(result, opts) {
@@ -5586,7 +5647,7 @@
       items: items,
     };
     const nodeProblems = items.filter((x) => x.nodeVerdict === 'node').length;
-    const opened = openIdleReport(report);
+    const opened = await openIdleReport(report);
     setHint('排查完成：' + items.length + ' 条（节点问题 ' + nodeProblems + ' 条），耗时 '
       + (elapsedMs / 1000).toFixed(1) + 's，' + (opened ? '报表已打开' : '报表打开失败'));
   }
@@ -5599,10 +5660,127 @@
 
   /* ---------------- 报表：页内新标签 ---------------- */
   /*
-   * 报表在顶层页面的标签栏里新开一个标签承载（和「新建查询」同一套机制），
-   * 不再弹浏览器新窗口，也不再有「正在排查」的占位页。
-   * 报表数据写进 sessionStorage，同一顶层上下文里的新 iframe 直接就能读到。
+   * 报表在顶层页面的标签栏里新开一个标签承载（和「新建查询」同一套机制）。
+   * 数据不能塞 sessionStorage：它大约只有 5MB，SELECT * 原始行很容易超配额。
+   * 存储顺序：
+   *   1) 顶层窗口内存（同 origin iframe 都能读，刷新报表页也还在）
+   *   2) IndexedDB（同源几十~几百 MB，关标签后再打开也能读）
+   *   3) sessionStorage 只记 last id，不再存整份 JSON
    */
+  const IDLE_IDB_NAME = 'miku-idle-report';
+  const IDLE_IDB_STORE = 'reports';
+
+  function idleReportMem() {
+    try {
+      const root = window.top || window;
+      if (!root.__mikuIdleReports) root.__mikuIdleReports = new Map();
+      return root.__mikuIdleReports;
+    } catch (e) {
+      if (!window.__mikuIdleReports) window.__mikuIdleReports = new Map();
+      return window.__mikuIdleReports;
+    }
+  }
+
+  function idleIdbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('IndexedDB 不可用'));
+        return;
+      }
+      const req = indexedDB.open(IDLE_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDLE_IDB_STORE)) {
+          db.createObjectStore(IDLE_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('打开 IndexedDB 失败'));
+    });
+  }
+
+  async function idleIdbPut(id, report) {
+    const db = await idleIdbOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDLE_IDB_STORE, 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('写入 IndexedDB 失败'));
+        tx.objectStore(IDLE_IDB_STORE).put(report, id);
+      });
+    } finally {
+      try { db.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async function idleIdbGet(id) {
+    const db = await idleIdbOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDLE_IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDLE_IDB_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('读取 IndexedDB 失败'));
+      });
+    } finally {
+      try { db.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async function idleIdbDel(id) {
+    const db = await idleIdbOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDLE_IDB_STORE, 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('删除 IndexedDB 失败'));
+        tx.objectStore(IDLE_IDB_STORE).delete(id);
+      });
+    } finally {
+      try { db.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async function idleReportSave(id, report) {
+    idleReportMem().set(id, report);
+    try { sessionStorage.setItem('miku-idle-report-last', id); } catch (e) { /* ignore */ }
+    try {
+      await idleIdbPut(id, report);
+    } catch (e) {
+      // IndexedDB 失败时内存里还有一份，当前标签仍能打开
+      console.warn('idle report IndexedDB 写入失败', e);
+    }
+  }
+
+  async function idleReportLoad(id) {
+    if (!id) return null;
+    const mem = idleReportMem();
+    if (mem.has(id)) return mem.get(id);
+    try {
+      const fromDb = await idleIdbGet(id);
+      if (fromDb) {
+        mem.set(id, fromDb);
+        return fromDb;
+      }
+    } catch (e) { /* IndexedDB 读失败再试旧的 sessionStorage */ }
+    try {
+      const raw = sessionStorage.getItem('miku-idle-report-' + id);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        mem.set(id, parsed);
+        return parsed;
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function idleReportForget(id) {
+    if (!id) return;
+    try { idleReportMem().delete(id); } catch (e) { /* ignore */ }
+    idleIdbDel(id).catch(() => {});
+    try { sessionStorage.removeItem('miku-idle-report-' + id); } catch (e) { /* ignore */ }
+  }
+
   function idleReportTabParams(reportId, title) {
     return {
       idleReport: '1',
@@ -5627,45 +5805,34 @@
     return true;
   }
 
-  function openIdleReport(report) {
+  async function openIdleReport(report) {
     const id = 'ir' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-    const key = 'miku-idle-report-' + id;
-    let stored = false;
     try {
-      sessionStorage.setItem(key, JSON.stringify(report));
-      sessionStorage.setItem('miku-idle-report-last', id);
-      stored = true;
-    } catch (e) { stored = false; }
-    if (!stored) {
-      showToast('报表数据过大，浏览器无法暂存（超出 sessionStorage 配额），请调小「最大遍历条数」');
+      await idleReportSave(id, report);
+    } catch (e) {
+      showToast('报表暂存失败：' + (e && e.message ? e.message : String(e)));
       return false;
     }
-    // 标签标题带上报表生成时间，多个报表并存时便于区分
     const hhmm = String(report.generatedAt || '').slice(11, 16);
     const title = hhmm ? 'idle 排查 ' + hhmm : 'idle stream 排查报表';
     return requestIdleReportTab(id, title);
   }
 
-  function reopenIdleReport() {
+  async function reopenIdleReport() {
     let id = '';
     try { id = sessionStorage.getItem('miku-idle-report-last') || ''; } catch (e) { id = ''; }
     if (!id) {
       showToast('还没有生成过 idle stream 排查报表');
       return;
     }
-    let raw = null;
-    try { raw = sessionStorage.getItem('miku-idle-report-' + id); } catch (e) { raw = null; }
-    if (!raw) {
-      showToast('上次的排查报表数据已失效（浏览器可能清理了 sessionStorage），请重新执行排查');
+    const report = await idleReportLoad(id);
+    if (!report || !report.items) {
+      showToast('上次的排查报表数据已失效，请重新执行排查');
       return;
     }
-    let title = 'idle stream 排查报表';
-    try {
-      const parsed = JSON.parse(raw);
-      const hhmm = String((parsed && parsed.generatedAt) || '').slice(11, 16);
-      if (hhmm) title = 'idle 排查 ' + hhmm;
-    } catch (e) { /* 用默认标题 */ }
-    requestIdleReportTab(id, title);
+    const hhmm = String(report.generatedAt || '').slice(11, 16);
+    const title = hhmm ? 'idle 排查 ' + hhmm : 'idle stream 排查报表';
+    return requestIdleReportTab(id, title);
   }
 
   function idleEsc(v) {
@@ -5688,15 +5855,20 @@
       return '<div class="ir-empty">' + idleEsc(o.empty || '（无数据）') + '</div>';
     }
     const shown = rows.slice(0, max);
+    const wrapCls = o.wrapClass ? ' ' + o.wrapClass : '';
+    const tableCls = o.tableClass ? ' ' + o.tableClass : '';
     const head = (cols || []).map((c) => '<th>' + idleEsc(c) + '</th>').join('');
-    const body = shown.map((r) => '<tr>' + (cols || []).map((_, i) =>
-      '<td>' + idleEsc(idleCellText(r[i])) + '</td>').join('') + '</tr>').join('');
+    const body = shown.map((r, i) => {
+      const attrs = o.rowAttrs ? o.rowAttrs(i, r) : '';
+      return '<tr' + attrs + '>' + (cols || []).map((_, ci) =>
+        '<td>' + idleEsc(idleCellText(r[ci])) + '</td>').join('') + '</tr>';
+    }).join('');
     let note = '';
     if (rows.length > shown.length) {
       note = '<div class="ir-empty">仅展示前 ' + shown.length + ' / ' + rows.length + ' 行</div>';
     }
-    return '<div class="ir-table-wrap"><table class="ir-table"><thead><tr>' + head
-      + '</tr></thead><tbody>' + body + '</tbody></table></div>' + note;
+    return '<div class="ir-table-wrap' + wrapCls + '"><table class="ir-table' + tableCls
+      + '"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>' + note;
   }
 
   function idleBadge(item) {
@@ -5705,16 +5877,37 @@
     return '<span class="ir-badge ir-muted">未判定</span>';
   }
 
+  function idleTimeLabel(item) {
+    const text = item.timeText || '';
+    const raw = item.tsRaw || '';
+    if (text && raw) return text + '(' + raw + ')';
+    return text || raw || '-';
+  }
+
+  function idleChartTimeLabel(v) {
+    const clock = idleClock(v);
+    if (clock && clock.text) {
+      const t = clock.text;
+      const sp = t.indexOf(' ');
+      return sp >= 0 ? t.slice(sp + 1) : t;
+    }
+    const s = idleCellText(v);
+    const m = s.match(/(?:T| )(\d{2}:\d{2}:\d{2})/);
+    if (m) return m[1];
+    return s.replace(/\.\d+$/, '');
+  }
+
   function idleLineData(res, yName) {
     const cols = (res && res.columns) || [];
     const rows = (res && res.rows) || [];
-    const xi = 0;
+    const xi = idleColIdx(cols, 'ts');
     const yi = idleColIdx(cols, yName);
     if (yi < 0) return { x: [], y: [] };
     const x = [];
     const y = [];
     rows.forEach((r) => {
-      const xv = idleCellText(r[xi]);
+      const rawX = xi >= 0 ? r[xi] : r[0];
+      const xv = idleChartTimeLabel(rawX);
       const yv = parseFloat(String(r[yi] == null ? '' : r[yi]));
       if (xv === '') return;
       x.push(xv);
@@ -5723,16 +5916,24 @@
     return { x: x, y: y };
   }
 
+  function idleSecHTML(title, inner) {
+    return '<details class="ir-sec"><summary>' + title + '</summary>'
+      + '<div class="ir-sec-body">' + inner + '</div></details>';
+  }
+
   function idleItemHTML(item, chartSpecs) {
     const parts = [];
     const judged = idleBadge(item);
+    const why = (item.nodeVerdict === 'unknown' && item.nodeText)
+      ? '<span class="ir-why" title="' + idleEsc(item.nodeText) + '">（' + idleEsc(item.nodeText) + '）</span>'
+      : '';
     parts.push('<details class="ir-item" id="ir-item-' + item.no + '">');
     parts.push('<summary><span class="ir-item-title">idle stream #' + item.no + '</span>'
       + ' <code>' + idleEsc(item.requestid || '(无 requestid)') + '</code>'
       + ' · 节点 <b>' + idleEsc(item.nodeid || '-') + '</b>'
-      + ' · ' + idleEsc(item.timeText)
+      + ' · ' + idleEsc(idleTimeLabel(item))
       + ' · remote <b>' + idleEsc(item.remoteIp || '-') + '</b>'
-      + ' ' + judged + '</summary>');
+      + ' ' + judged + why + '</summary>');
 
     parts.push('<div class="ir-item-body">');
 
@@ -5742,101 +5943,106 @@
       + '<span>streamname: <b>' + idleEsc(item.streamname || '-') + '</b></span>'
       + '<span>remoteaddr: <b>' + idleEsc(item.remoteaddr || '-') + '</b></span>'
       + '<span>status: <b>' + idleEsc(item.status || '-') + '</b></span>'
+      + '<span>ts: <b>' + idleEsc(idleTimeLabel(item)) + '</b></span>'
       + '</div>');
 
     if (item.errors && item.errors.length) {
       parts.push('<div class="ir-empty ir-bad">' + idleEsc(item.errors.join('；')) + '</div>');
     }
 
-    // 1/2. 折线图（data 缺失时按空数据渲染，不要因为历史/异常报表结构直接抛错）
+    // 1/2. 折线图：每个打点对数组取均值，不按分钟聚合
     const data = item.data || {};
     const bw = idleLineData(data.mbps, 'mbps');
     const fps = idleLineData(data.fps, 'fps');
-    const bwIdx = chartSpecs.push({ title: '码率（Mbps，outgoingbandwidth 均值×8/1e6）', x: bw.x, y: bw.y, unit: 'Mbps' }) - 1;
-    const fpsIdx = chartSpecs.push({ title: '帧率（fps 均值，已剔除 0）', x: fps.x, y: fps.y, unit: 'fps' }) - 1;
-    parts.push('<div class="ir-sec"><h4>1. 该 requestid 生命周期码率'
-      + '（ts 从 starttime 到本条目 ts）</h4>');
+    const bwIdx = chartSpecs.push({ title: '码率（Mbps，每个打点 outgoingbandwidth 均值×8/1e6）', x: bw.x, y: bw.y, unit: 'Mbps' }) - 1;
+    const fpsIdx = chartSpecs.push({ title: '帧率（每个打点 fps 均值）', x: fps.x, y: fps.y, unit: 'fps' }) - 1;
+    let bwInner = '';
     if (bw.x.length) {
-      parts.push('<div class="ir-chart" data-chart-idx="' + bwIdx + '"></div></div>');
+      bwInner = '<div class="ir-chart" data-chart-idx="' + bwIdx + '"></div>';
     } else {
-      // 码率为 0 本身就是 idle stream 的特征，图表画不出点时要说明清楚，别让人以为是报错
-      parts.push('<div class="ir-empty">该时间段没有可用的码率采样点'
-        + '（idle stream 期间 outgoingbandwidth 常为 0，这是正常现象）</div></div>');
+      bwInner = '<div class="ir-empty">该时间段没有可用的码率采样点'
+        + '（idle stream 期间 outgoingbandwidth 常为 0，这是正常现象）</div>';
     }
-    parts.push('<div class="ir-sec"><h4>2. 该 requestid 生命周期帧率'
-      + '（ts 从 starttime 到本条目 ts）</h4>');
-    if (fps.x.length) {
-      parts.push('<div class="ir-chart" data-chart-idx="' + fpsIdx + '"></div></div>');
-    } else {
-      parts.push('<div class="ir-empty">该时间段没有可用的帧率采样点'
-        + '（fps 采样全为 0 已被过滤，这是 idle stream 的正常表现）</div></div>');
-    }
+    parts.push(idleSecHTML('1. 该 requestid 生命周期码率（每个打点均值，ts 从 starttime 到本条目 ts）', bwInner));
 
-    // 3. 同一时刻其他 remote ip
+    let fpsInner = '';
+    if (fps.x.length) {
+      fpsInner = '<div class="ir-chart" data-chart-idx="' + fpsIdx + '"></div>';
+    } else {
+      fpsInner = '<div class="ir-empty">该时间段没有可用的帧率采样点'
+        + '（fps 采样全为 0 时均值为 0，这是 idle stream 的正常表现）</div>';
+    }
+    parts.push(idleSecHTML('2. 该 requestid 生命周期帧率（每个打点均值，ts 从 starttime 到本条目 ts）', fpsInner));
+
+    // 3. 同一时刻其他 remote ip：双击展开该 IP 的原始行子表
     const oth = item.others || { ips: [], idleIps: 0, totalIps: 0, ratio: 0 };
-    parts.push('<div class="ir-sec"><h4>3. 同一时刻同一节点的 remote ip 情况'
+    const othTitle = '3. 同一时刻同一节点的 remote ip 情况'
       + '（共 ' + oth.totalIps + ' 个 IP，其中 ' + oth.idleIps + ' 个出现 idle stream，占 '
-      + Math.round((oth.ratio || 0) * 100) + '%）</h4>');
-    parts.push('<div class="ir-note ' + (item.nodeVerdict === 'node' ? 'ir-bad'
+      + Math.round((oth.ratio || 0) * 100) + '%）';
+    let othInner = '<div class="ir-note ' + (item.nodeVerdict === 'node' ? 'ir-bad'
       : (item.nodeVerdict === 'user' ? 'ir-warn' : 'ir-muted')) + '">'
-      + idleEsc(item.nodeText) + '</div>');
+      + idleEsc(item.nodeText) + '</div>';
     if (oth.ips.length) {
+      othInner += '<div class="ir-hint">双击某一行展开该 IP 的原始记录子表；子表再双击某一行打开详情</div>';
       const head = '<tr><th>remote ip</th><th>省份</th><th>运营商</th><th>记录数</th>'
         + '<th>idle 记录数</th><th>sendbytes 合计</th><th>recvbytes 合计</th></tr>';
-      const body = oth.ips.map((x) => '<tr class="' + (x.ip === item.remoteIp ? 'ir-cur' : '')
-        + '"><td>' + idleEsc(x.ip) + (x.ip === item.remoteIp ? ' <b>(当前)</b>' : '') + '</td>'
+      const body = oth.ips.map((x, i) => '<tr class="' + (x.ip === item.remoteIp ? 'ir-cur' : '')
+        + '" data-ir-expand="ip" data-item="' + item.no + '" data-idx="' + i + '"'
+        + ' title="双击展开该 IP 的原始记录">'
+        + '<td>' + idleEsc(x.ip) + (x.ip === item.remoteIp ? ' <b>(当前)</b>' : '') + '</td>'
         + '<td>' + idleEsc(x.region) + '</td><td>' + idleEsc(x.isp) + '</td>'
         + '<td>' + x.rows + '</td><td>' + x.idle + '</td>'
         + '<td>' + x.send + '</td><td>' + x.recv + '</td></tr>').join('');
-      parts.push('<div class="ir-table-wrap"><table class="ir-table"><thead>' + head
-        + '</thead><tbody>' + body + '</tbody></table></div>');
+      othInner += '<div class="ir-table-wrap"><table class="ir-table"><thead>' + head
+        + '</thead><tbody>' + body + '</tbody></table></div>';
     } else {
-      parts.push('<div class="ir-empty">（无其他 remote ip 数据）</div>');
+      othInner += '<div class="ir-empty">（无其他 remote ip 数据）</div>';
     }
-    parts.push('</div>');
+    parts.push(idleSecHTML(othTitle, othInner));
 
-    // 4. 省份 + ISP 聚合
-    parts.push('<div class="ir-sec"><h4>4. 省份 + 运营商 聚合（idle stream 出现情况，点击数量展开明细）</h4>');
+    // 4. 省份 + ISP 聚合：双击展开该分组的原始行子表
+    let riInner = '';
     if (item.regionIsp && item.regionIsp.length) {
-      const rows = item.regionIsp.map((a, i) => {
-        const detId = 'ir-ri-' + item.no + '-' + i;
-        const det = a.ips.map((x) => '<tr><td>' + idleEsc(x.ip) + '</td><td>' + x.rows
-          + '</td><td>' + x.idle + '</td><td>' + x.send + '</td><td>' + x.recv + '</td></tr>').join('');
-        return '<tr><td>' + idleEsc(a.region) + '</td><td>' + idleEsc(a.isp) + '</td>'
-          + '<td><button type="button" class="ir-link" data-toggle-det="' + detId + '">' + a.idle + '</button></td>'
-          + '<td>' + a.total + '</td>'
-          + '<td>' + a.ips.length + '</td></tr>'
-          + '<tr class="ir-det-row" id="' + detId + '" style="display:none"><td colspan="5">'
-          + '<table class="ir-table ir-table-sub"><thead><tr><th>remote ip</th><th>记录数</th>'
-          + '<th>idle</th><th>sendbytes</th><th>recvbytes</th></tr></thead><tbody>' + det
-          + '</tbody></table></td></tr>';
-      }).join('');
-      parts.push('<div class="ir-table-wrap"><table class="ir-table"><thead><tr>'
+      riInner += '<div class="ir-hint">双击某一行展开该省份+运营商的原始记录子表；子表再双击某一行打开详情</div>';
+      const rows = item.regionIsp.map((a, i) => '<tr data-ir-expand="ri" data-item="' + item.no
+        + '" data-idx="' + i + '" title="双击展开该分组的原始记录">'
+        + '<td>' + idleEsc(a.region) + '</td><td>' + idleEsc(a.isp) + '</td>'
+        + '<td>' + a.idle + '</td><td>' + a.total + '</td>'
+        + '<td>' + (a.ipCount != null ? a.ipCount : (a.ips ? a.ips.length : 0)) + '</td></tr>').join('');
+      riInner += '<div class="ir-table-wrap"><table class="ir-table"><thead><tr>'
         + '<th>省份</th><th>运营商</th><th>idle 数量</th><th>记录数</th><th>IP 数</th>'
-        + '</tr></thead><tbody>' + rows + '</tbody></table></div>');
+        + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
     } else {
-      parts.push('<div class="ir-empty">（无数据）</div>');
+      riInner = '<div class="ir-empty">（无数据）</div>';
     }
-    parts.push('</div>');
+    parts.push(idleSecHTML('4. 省份 + 运营商 聚合（idle stream 出现情况，双击展开明细）', riInner));
 
-    // 5. 回源
-    const ori = item.data.origin || { columns: [], rows: [] };
-    parts.push('<div class="ir-sec"><h4>5. 回源原始数据（type = puller）</h4>');
-    parts.push('<div class="ir-note ' + (item.originBad === true ? 'ir-bad'
-      : (item.originBad === false ? 'ir-ok' : 'ir-muted')) + '">' + idleEsc(item.originNote) + '</div>');
-    parts.push(idleTableHTML(ori.columns, ori.rows, { max: 50, empty: '（同一分钟无回源记录）' }));
-    parts.push('</div>');
+    // 5. 回源：保留全部原始字段，双击打开详情
+    const ori = (item.data && item.data.origin) || { columns: [], rows: [] };
+    let oriInner = '<div class="ir-note ' + (item.originBad === true ? 'ir-bad'
+      : (item.originBad === false ? 'ir-ok' : 'ir-muted')) + '">' + idleEsc(item.originNote) + '</div>';
+    if (ori.rows && ori.rows.length) {
+      oriInner += '<div class="ir-hint">双击某一行打开详情（含全部原始字段）</div>';
+      oriInner += idleTableHTML(ori.columns, ori.rows, {
+        max: 200,
+        rowAttrs: (i) => ' data-ir-detail="origin" data-item="' + item.no
+          + '" data-row="' + i + '" title="双击打开详情"',
+      });
+    } else {
+      oriInner += '<div class="ir-empty">（同一分钟无回源记录）</div>';
+    }
+    parts.push(idleSecHTML('5. 回源原始数据（type = puller）', oriInner));
 
-    // 6. 原始 SQL（默认折叠）
-    parts.push('<div class="ir-sec"><details class="ir-sql"><summary>原始 SQL（默认折叠，点击展开）</summary>');
+    // 6. 原始 SQL
+    let sqlInner = '';
     [['mbps', '折线图查询（码率）'], ['fps', '折线图查询（帧率）'], ['origin', '回源查询'], ['others', '其他 remote ip 查询']]
       .forEach((pair) => {
-        const s = item.sqls[pair[0]];
+        const s = item.sqls && item.sqls[pair[0]];
         if (!s) return;
-        parts.push('<div class="ir-sql-label">' + idleEsc(pair[1]) + '</div>');
-        parts.push('<pre class="ir-sql-code">' + idleEsc(s.sql) + '</pre>');
+        sqlInner += '<div class="ir-sql-label">' + idleEsc(pair[1]) + '</div>';
+        sqlInner += '<pre class="ir-sql-code">' + idleEsc(s.sql) + '</pre>';
       });
-    parts.push('</details></div>');
+    parts.push(idleSecHTML('6. 原始 SQL', sqlInner || '<div class="ir-empty">（无 SQL）</div>'));
 
     parts.push('</div></details>');
     return parts.join('');
@@ -5847,6 +6053,7 @@
     const nodeProblems = items.filter((x) => x.nodeVerdict === 'node');
     const userProblems = items.filter((x) => x.nodeVerdict === 'user');
     const originBad = items.filter((x) => x.originBad === true);
+    const unknownItems = items.filter((x) => x.nodeVerdict === 'unknown');
     const chartSpecs = [];
 
     const parts = [];
@@ -5862,6 +6069,7 @@
       + '<span class="ir-badge ir-bad">节点问题 ' + nodeProblems.length + '</span>'
       + '<span class="ir-badge ir-warn">用户网络问题 ' + userProblems.length + '</span>'
       + '<span class="ir-badge ir-ok">回源异常 ' + originBad.length + '</span>'
+      + '<span class="ir-badge ir-muted">未判定 ' + unknownItems.length + '</span>'
       + '<span class="ir-badge ir-muted">总条数 ' + items.length + '</span>'
       + '</div></div>');
 
@@ -5871,7 +6079,7 @@
       const body = nodeProblems.map((x) => '<tr><td><a href="#ir-item-' + x.no + '">#' + x.no + '</a></td>'
         + '<td><code>' + idleEsc(x.requestid) + '</code></td>'
         + '<td class="ir-wrap">' + idleEsc(x.nodeid || '-') + '</td>'
-        + '<td>' + idleEsc(x.timeText) + '</td>'
+        + '<td>' + idleEsc(idleTimeLabel(x)) + '</td>'
         + '<td>' + idleEsc(x.remoteIp || '-') + '</td>'
         + '<td class="ir-wrap">' + idleEsc(x.appname || '-') + ' / ' + idleEsc(x.streamname || '-') + '</td>'
         + '<td>' + Math.round((x.others.ratio || 0) * 100) + '%（'
@@ -5881,6 +6089,22 @@
         + '<th class="ir-wrap">app / stream</th><th>idle ip 占比</th></tr></thead><tbody>' + body + '</tbody></table></div>');
     } else {
       parts.push('<div class="ir-empty">没有判定为节点问题的 idle stream。</div>');
+    }
+    parts.push('</div>');
+
+    parts.push('<div class="ir-card"><h3>未判定汇总（' + unknownItems.length + ' 条）</h3>');
+    if (unknownItems.length) {
+      const body = unknownItems.map((x) => '<tr><td><a href="#ir-item-' + x.no + '">#' + x.no + '</a></td>'
+        + '<td><code>' + idleEsc(x.requestid) + '</code></td>'
+        + '<td class="ir-wrap">' + idleEsc(x.nodeid || '-') + '</td>'
+        + '<td>' + idleEsc(idleTimeLabel(x)) + '</td>'
+        + '<td>' + idleEsc(x.remoteIp || '-') + '</td>'
+        + '<td class="ir-wrap">' + idleEsc(x.nodeText || '未判定') + '</td></tr>').join('');
+      parts.push('<div class="ir-table-wrap"><table class="ir-table"><thead><tr>'
+        + '<th>序号</th><th>requestid</th><th class="ir-wrap">节点</th><th>时刻</th><th>remote ip</th>'
+        + '<th class="ir-wrap">未判定原因</th></tr></thead><tbody>' + body + '</tbody></table></div>');
+    } else {
+      parts.push('<div class="ir-empty">没有未判定的 idle stream。</div>');
     }
     parts.push('</div>');
 
@@ -5898,28 +6122,96 @@
     return { html: parts.join(''), chartSpecs: chartSpecs };
   }
 
-  function setupIdleReportPage(reportId) {
+  async function setupIdleReportPage(reportId) {
     document.documentElement.classList.add('report-root');
-
-    let report = null;
-    try {
-      const raw = sessionStorage.getItem('miku-idle-report-' + reportId);
-      if (raw) report = JSON.parse(raw);
-    } catch (e) { report = null; }
 
     const shell = document.createElement('div');
     shell.id = 'idleReportShell';
     document.body.appendChild(shell);
+    shell.innerHTML = '<div style="padding:24px;color:#666;font-size:14px">正在加载报表...</div>';
+
+    let report = null;
+    try { report = await idleReportLoad(reportId); } catch (e) { report = null; }
 
     if (!report || !report.items) {
       shell.innerHTML = '<div style="padding:24px;color:#c62828;font-size:14px">'
-        + '报表数据已失效（浏览器可能清理了 sessionStorage），请回到查询页重新执行排查。</div>';
+        + '报表数据已失效，请回到查询页重新执行排查。</div>';
       return;
     }
 
     document.title = 'idle stream 排查报表';
     const built = idleReportHTML(report);
     shell.innerHTML = built.html;
+
+    const modal = document.createElement('div');
+    modal.className = 'ir-modal';
+    modal.innerHTML = '<div class="modal-box">'
+      + '<div class="modal-head"><b>行详情</b>'
+      + '<button class="modal-close" type="button" data-ir-close>&times;</button></div>'
+      + '<div class="detail-tip">当前行为原始查询结果的全部字段</div>'
+      + '<div data-ir-detail-body></div></div>';
+    document.body.appendChild(modal);
+    const closeModal = () => modal.classList.remove('show');
+    modal.addEventListener('click', (ev) => {
+      if (ev.target === modal || ev.target.closest('[data-ir-close]')) closeModal();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') closeModal();
+    });
+
+    const findItem = (no) => (report.items || []).find((x) => String(x.no) === String(no));
+    const showRowDetail = (cols, row) => {
+      const body = modal.querySelector('[data-ir-detail-body]');
+      if (!body) return;
+      const table = document.createElement('table');
+      table.className = 'detail-table';
+      (cols || []).forEach((c, i) => {
+        const tr = document.createElement('tr');
+        const th = document.createElement('th');
+        th.textContent = c;
+        const td = document.createElement('td');
+        td.textContent = idleCellText(row ? row[i] : '');
+        tr.appendChild(th);
+        tr.appendChild(td);
+        table.appendChild(tr);
+      });
+      body.innerHTML = '';
+      body.appendChild(table);
+      modal.classList.add('show');
+    };
+
+    const rawSubTable = (itemNo, indexes) => {
+      const item = findItem(itemNo);
+      const src = item && item.data && item.data.others;
+      const cols = (src && src.columns) || [];
+      const all = (src && src.rows) || [];
+      const pairs = (indexes || []).map((i) => ({ i: i, row: all[i] })).filter((p) => p.row != null);
+      if (!pairs.length) return '<div class="ir-empty">（无原始记录）</div>';
+      return '<div class="ir-hint">双击子表某一行打开详情（含全部原始字段）</div>'
+        + idleTableHTML(cols, pairs.map((p) => p.row), {
+          max: 200,
+          tableClass: 'ir-table-sub',
+          rowAttrs: (i) => ' data-ir-detail="others" data-item="' + itemNo
+            + '" data-row="' + pairs[i].i + '" title="双击打开详情"',
+        });
+    };
+
+    const toggleSubRow = (tr, html) => {
+      const next = tr.nextElementSibling;
+      if (next && next.classList.contains('ir-sub-row')) {
+        next.remove();
+        tr.classList.remove('ir-open');
+        return;
+      }
+      const sub = document.createElement('tr');
+      sub.className = 'ir-sub-row';
+      const td = document.createElement('td');
+      td.colSpan = Math.max(1, tr.children.length);
+      td.innerHTML = html;
+      sub.appendChild(td);
+      tr.after(sub);
+      tr.classList.add('ir-open');
+    };
 
     // 图表：details 展开时才初始化（隐藏容器里 echarts 拿不到宽高）
     const charts = new Map();
@@ -5934,9 +6226,13 @@
         title: { text: spec.title, left: 'center', textStyle: { fontSize: 12 } },
         tooltip: { trigger: 'axis' },
         grid: { left: '3%', right: '4%', bottom: 56, top: 44, containLabel: true },
-        xAxis: { type: 'category', data: spec.x, axisLabel: { rotate: 45, fontSize: 10 } },
+        xAxis: {
+          type: 'category',
+          data: spec.x,
+          axisLabel: { rotate: 45, fontSize: 10, hideOverlap: true },
+        },
         yAxis: { type: 'value', name: spec.unit },
-        series: [{ name: spec.unit, type: 'line', smooth: true, showSymbol: spec.x.length < 60, data: spec.y }],
+        series: [{ name: spec.unit, type: 'line', smooth: true, showSymbol: spec.x.length < 80, data: spec.y }],
         dataZoom: [
           { type: 'inside', xAxisIndex: 0 },
           { type: 'slider', xAxisIndex: 0, bottom: 8, height: 18 },
@@ -5945,14 +6241,47 @@
       window.addEventListener('resize', () => { try { chart.resize(); } catch (e) { /* ignore */ } });
     };
     const onOpen = (el) => {
-      el.querySelectorAll('.ir-chart').forEach((dom) => initChart(dom));
+      el.querySelectorAll('.ir-chart').forEach((dom) => {
+        if (dom.offsetWidth > 0) initChart(dom);
+      });
       charts.forEach((chart) => { try { chart.resize(); } catch (e) { /* ignore */ } });
     };
-    shell.querySelectorAll('details.ir-item').forEach((el) => {
+    shell.querySelectorAll('details.ir-item, details.ir-sec').forEach((el) => {
       el.addEventListener('toggle', () => { if (el.open) onOpen(el); });
     });
 
-    // 省份+运营商 数量点击展开
+    const bindRowAction = IS_MOBILE ? 'click' : 'dblclick';
+    shell.addEventListener(bindRowAction, (ev) => {
+      const det = ev.target.closest('[data-ir-detail]');
+      if (det) {
+        ev.preventDefault();
+        const item = findItem(det.dataset.item);
+        const kind = det.dataset.irDetail;
+        const src = item && item.data && item.data[kind];
+        const rowIdx = parseInt(det.dataset.row, 10);
+        if (src && src.rows && !isNaN(rowIdx) && src.rows[rowIdx]) {
+          showRowDetail(src.columns, src.rows[rowIdx]);
+        }
+        return;
+      }
+      const exp = ev.target.closest('[data-ir-expand]');
+      if (exp) {
+        ev.preventDefault();
+        const item = findItem(exp.dataset.item);
+        const idx = parseInt(exp.dataset.idx, 10);
+        if (!item || isNaN(idx)) return;
+        let indexes = [];
+        if (exp.dataset.irExpand === 'ip') {
+          const rec = (item.others && item.others.ips) ? item.others.ips[idx] : null;
+          indexes = rec && rec.rowIndexes ? rec.rowIndexes : [];
+        } else if (exp.dataset.irExpand === 'ri') {
+          const rec = item.regionIsp ? item.regionIsp[idx] : null;
+          indexes = rec && rec.rowIndexes ? rec.rowIndexes : [];
+        }
+        toggleSubRow(exp, rawSubTable(exp.dataset.item, indexes));
+      }
+    });
+
     shell.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-toggle-det]');
       if (btn) {
@@ -5981,14 +6310,14 @@
     const btnCollapse = $('irCollapseAll');
     if (btnCollapse) {
       btnCollapse.addEventListener('click', () => {
-        shell.querySelectorAll('details.ir-item').forEach((el) => { el.open = false; });
+        shell.querySelectorAll('details.ir-item, details.ir-sec').forEach((el) => { el.open = false; });
       });
     }
 
     if (!window.echarts) {
       loadScript('https://echarts.apache.org/en/js/vendors/echarts/dist/echarts.min.js')
         .then(() => {
-          shell.querySelectorAll('details.ir-item').forEach((el) => { if (el.open) onOpen(el); });
+          shell.querySelectorAll('details.ir-item, details.ir-sec').forEach((el) => { if (el.open) onOpen(el); });
         })
         .catch(() => {
           shell.querySelectorAll('.ir-chart').forEach((dom) => {
@@ -6194,7 +6523,7 @@
             const isReport = u.searchParams.get('idleReport') === '1';
             const last = sessionStorage.getItem('miku-idle-report-last') || '';
             if (isReport && rid && rid !== last) {
-              sessionStorage.removeItem('miku-idle-report-' + rid);
+              idleReportForget(rid);
             }
           } catch (e) { /* ignore */ }
           try { iframe.src = 'about:blank'; } catch (e) { /* ignore */ }
