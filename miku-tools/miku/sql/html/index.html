@@ -261,7 +261,7 @@
   }
   .modal-close:hover { color: #333; }
   /* 行详情弹窗头部右侧操作区（如「排查回源」） */
-  .modal-actions { display: flex; align-items: center; gap: 8px; }
+  .modal-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .modal-actions .ghost { padding: 3px 10px; font-size: 12px; }
   .detail-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .detail-table th, .detail-table td {
@@ -1160,6 +1160,10 @@
                 title="用当前行的 requestid 在新标签中到 hive.kodofs2 查询原始日志">获取原始日志</button>
         <button class="ghost" id="btnOriginTrace" type="button"
                 title="用当前行的 upstreamrequestid 在新标签中排查回源">排查回源</button>
+        <button class="ghost" id="btnReqidAll" type="button"
+                title="用当前行 requestid + starttime 查询该请求全部数据">获取该requestid的所有数据</button>
+        <button class="ghost" id="btnIpAll" type="button"
+                title="用当前行 remoteaddr 中的用户 IP 查询该 IP 全部数据">获取该用户ip的所有数据</button>
         <button class="modal-close" id="btnCloseModal">&times;</button>
       </div>
     </div>
@@ -4239,14 +4243,22 @@
     body.appendChild(table);
     const upreq = detailValue('upstreamrequestid');
     const reqid = detailValue('requestid');
+    const startNs = idleStartNs(detailValue('starttime'));
+    const ip = idleRemoteIp(detailValue('remoteaddr'));
+    const narrow = currentIsNarrow();
     const hints = [];
     if (upreq) hints.push('upstreamrequestid: ' + upreq);
     else hints.push('当前行没有 upstreamrequestid，无法排查回源');
     if (reqid) hints.push('requestid: ' + reqid);
-    else hints.push('当前行没有 requestid，无法获取原始日志');
+    else hints.push('当前行没有 requestid，无法获取原始日志/全部数据');
+    if (!startNs) hints.push('当前行没有 starttime，无法获取该 requestid 的所有数据');
+    if (ip) hints.push('ip: ' + ip);
+    else hints.push('当前行没有 remoteaddr，无法获取该用户 ip 的所有数据');
     setDetailHint(hints.join('；'), upreq ? '' : 'err');
     $('btnOriginTrace').disabled = !upreq;
     $('btnRawLog').disabled = !reqid;
+    $('btnReqidAll').disabled = !reqid || !startNs || narrow;
+    $('btnIpAll').disabled = !ip || narrow;
     closeDetailFilterPop();
     $('detailModal').classList.add('show');
   }
@@ -4481,6 +4493,208 @@
     }
     const qs = new URLSearchParams(Object.assign({ embed: '1' }, params));
     window.open(location.pathname + '?' + qs.toString(), '_blank');
+  }
+
+  // 顶层标签页由 iframe 通过 postMessage 新建标签；直接打开查询页时退化为新窗口
+  function openQueryTab(params) {
+    $('detailModal').classList.remove('show');
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'miku:new-tab', params: params }, '*');
+      return;
+    }
+    const qs = new URLSearchParams(Object.assign({ embed: '1' }, params));
+    window.open(location.pathname + '?' + qs.toString(), '_blank');
+  }
+
+  function currentSourceParams() {
+    return {
+      cluster: clusterName(),
+      catalog: $('catalog') ? $('catalog').value.trim() : '',
+      schema: $('schema') ? $('schema').value.trim() : '',
+      table: $('table') ? $('table').value.trim() : '',
+    };
+  }
+
+  // 筛选条件里明确填了 hour 结束值（范围模式）才算「指定了 end hour」
+  function filterSpecifiedEndHour() {
+    if (currentIsNarrow()) return '';
+    if (!$('fHourMode') || $('fHourMode').value !== 'range') return '';
+    return ($('fHourEnd').value || '').trim();
+  }
+
+  function addHoursNs(nsStr, hours) {
+    const raw = String(nsStr || '').trim();
+    if (!/^\d+$/.test(raw)) return '';
+    try {
+      return (BigInt(raw) + BigInt(hours) * 3600n * 1000000000n).toString();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  async function applyJumpTable(p) {
+    if (!p || !p.table) return;
+    const catalog = $('catalog').value.trim();
+    const schema = $('schema').value.trim();
+    if ($('table').value === p.table) return;
+    const exists = Array.from($('table').options).some((o) => o.value === p.table);
+    if (!exists) return;
+    $('table').value = p.table;
+    try {
+      await loadColumns(catalog, schema, p.table);
+    } catch (e) { /* 字段加载失败不影响下面填条件 */ }
+  }
+
+  function fillExtraFilter(cond) {
+    const rows = extraFilterRows();
+    let row = rows[rows.length - 1];
+    const reuse = row
+      && !row.querySelector('.ef-field').value.trim()
+      && !row.querySelector('.ef-val').value.trim()
+      && row.querySelector('.ef-op').value === '=';
+    if (!reuse) row = addExtraFilterRow();
+    if (!row) return;
+    row.querySelector('.ef-field').value = cond.field || '';
+    row.querySelector('.ef-op').value = cond.op || '=';
+    row.querySelector('.ef-val').value = cond.value == null ? '' : String(cond.value);
+    const val2 = row.querySelector('.ef-val2');
+    if (val2) {
+      val2.value = cond.value2 == null ? '' : String(cond.value2);
+      val2.disabled = (cond.op || '=') !== 'range';
+    }
+    syncExtraFilterOps();
+  }
+
+  /* 「获取该requestid的所有数据」：requestid = 本行，ts >= starttime；
+     筛了 hour 结束则 hour <= end hour，否则 ts <= starttime + 3 小时。 */
+  function traceReqidAll() {
+    const reqid = detailValue('requestid');
+    const startNs = idleStartNs(detailValue('starttime'));
+    if (!reqid) {
+      setDetailHint('当前行没有 requestid，无法获取该 requestid 的所有数据', 'err');
+      return;
+    }
+    if (!startNs) {
+      setDetailHint('当前行没有 starttime，无法获取该 requestid 的所有数据', 'err');
+      return;
+    }
+    if (currentIsNarrow()) {
+      setDetailHint('窄表没有 requestid/ts/hour，无法获取该 requestid 的所有数据', 'err');
+      return;
+    }
+    const hourEnd = filterSpecifiedEndHour();
+    const params = Object.assign(currentSourceParams(), {
+      reqidall: '1',
+      requestid: reqid,
+      day: $('fDay').value.trim() || detailValue('day'),
+      tsStart: startNs,
+      autorun: '1',
+      title: 'requestid全部 ' + (reqid.length > 10 ? reqid.slice(0, 10) + '…' : reqid),
+    });
+    if (hourEnd) {
+      params.hourEnd = hourEnd;
+      params.hourMode = 'range';
+    } else {
+      const tsEnd = addHoursNs(startNs, 3);
+      if (tsEnd) params.tsEnd = tsEnd;
+    }
+    openQueryTab(params);
+  }
+
+  /* 「获取该用户ip的所有数据」：remoteaddr like %ip%，hour 沿用当前筛选。 */
+  function traceIpAll() {
+    const ip = idleRemoteIp(detailValue('remoteaddr'));
+    if (!ip) {
+      setDetailHint('当前行没有 remoteaddr，无法获取该用户 ip 的所有数据', 'err');
+      return;
+    }
+    if (currentIsNarrow()) {
+      setDetailHint('窄表没有 remoteaddr/hour，无法获取该用户 ip 的所有数据', 'err');
+      return;
+    }
+    const hourMode = $('fHourMode').value;
+    const params = Object.assign(currentSourceParams(), {
+      ipall: '1',
+      remoteip: ip,
+      day: $('fDay').value.trim() || detailValue('day'),
+      hour: $('fHour').value.trim(),
+      hourMode: hourMode,
+      autorun: '1',
+      title: 'ip ' + ip,
+    });
+    if (hourMode === 'range') params.hourEnd = $('fHourEnd').value.trim();
+    openQueryTab(params);
+  }
+
+  function readReqidAllParams() {
+    const q = new URLSearchParams(location.search);
+    if (q.get('reqidall') !== '1') return null;
+    return {
+      cluster: q.get('cluster') || '',
+      catalog: q.get('catalog') || '',
+      schema: q.get('schema') || '',
+      table: q.get('table') || '',
+      requestid: q.get('requestid') || '',
+      day: q.get('day') || '',
+      tsStart: q.get('tsStart') || '',
+      tsEnd: q.get('tsEnd') || '',
+      hourEnd: q.get('hourEnd') || '',
+      hourMode: q.get('hourMode') || '',
+      autorun: q.get('autorun') === '1',
+    };
+  }
+
+  function readIpAllParams() {
+    const q = new URLSearchParams(location.search);
+    if (q.get('ipall') !== '1') return null;
+    return {
+      cluster: q.get('cluster') || '',
+      catalog: q.get('catalog') || '',
+      schema: q.get('schema') || '',
+      table: q.get('table') || '',
+      remoteip: q.get('remoteip') || '',
+      day: q.get('day') || '',
+      hour: q.get('hour') || '',
+      hourEnd: q.get('hourEnd') || '',
+      hourMode: q.get('hourMode') || '',
+      autorun: q.get('autorun') === '1',
+    };
+  }
+
+  async function applyReqidAllParams(p) {
+    await applyJumpTable(p);
+    if (p.requestid) $('fRequestId').value = p.requestid;
+    if (p.day) $('fDay').value = p.day;
+    $('fHour').value = '';
+    if (p.hourEnd) {
+      $('fHourMode').value = 'range';
+      $('fHourEnd').value = p.hourEnd;
+    } else {
+      $('fHourMode').value = 'eq';
+      $('fHourEnd').value = '';
+    }
+    if (p.tsStart) {
+      fillExtraFilter({
+        field: 'ts',
+        op: 'range',
+        value: p.tsStart,
+        value2: p.tsEnd || '',
+      });
+    }
+    syncRangeInputs();
+    buildSQL();
+  }
+
+  async function applyIpAllParams(p) {
+    await applyJumpTable(p);
+    if (p.remoteip) $('fRemoteIp').value = p.remoteip;
+    if (p.day) $('fDay').value = p.day;
+    if (p.hour) $('fHour').value = p.hour;
+    if (p.hourMode) $('fHourMode').value = p.hourMode === 'range' ? 'range' : 'eq';
+    if (p.hourMode === 'range') $('fHourEnd').value = p.hourEnd || '';
+    else $('fHourEnd').value = '';
+    syncRangeInputs();
+    buildSQL();
   }
 
   // 读取「获取原始日志」的 URL 参数；非该模式返回 null
@@ -5022,6 +5236,8 @@
     });
     $('btnOriginTrace').addEventListener('click', traceOrigin);
     $('btnRawLog').addEventListener('click', traceRawLog);
+    $('btnReqidAll').addEventListener('click', traceReqidAll);
+    $('btnIpAll').addEventListener('click', traceIpAll);
     $('detailModal').addEventListener('click', (e) => {
       if (e.target.id === 'detailModal') {
         closeDetailFilterPop();
@@ -6837,12 +7053,16 @@
     loadUserPresets();
     // 「获取原始日志」新标签：先把数据源切到 hive.kodofs2，再加载目录/表
     const rawlog = readRawLogParams();
-    if (rawlog) {
-      if ($('cluster') && Array.from($('cluster').options).some((o) => o.value === rawlog.cluster)) {
-        $('cluster').value = rawlog.cluster;
+    const reqidall = readReqidAllParams();
+    const ipall = readIpAllParams();
+    const srcJump = rawlog || reqidall || ipall;
+    if (srcJump) {
+      if (srcJump.cluster && $('cluster')
+        && Array.from($('cluster').options).some((o) => o.value === srcJump.cluster)) {
+        $('cluster').value = srcJump.cluster;
       }
-      $('catalog').value = rawlog.catalog;
-      $('schema').value = rawlog.schema;
+      if (srcJump.catalog) $('catalog').value = srcJump.catalog;
+      if (srcJump.schema) $('schema').value = srcJump.schema;
     }
     buildSQL();
     await loadCatalogs();
@@ -6853,6 +7073,16 @@
     if (rawlog) {
       await applyRawLogParams(rawlog);
       if (rawlog.autorun) await runQuery();
+      return;
+    }
+    if (reqidall) {
+      await applyReqidAllParams(reqidall);
+      if (reqidall.autorun) await runQuery();
+      return;
+    }
+    if (ipall) {
+      await applyIpAllParams(ipall);
+      if (ipall.autorun) await runQuery();
       return;
     }
     // 「排查回源」新标签：按 requestid 取到 hour 后自动执行
