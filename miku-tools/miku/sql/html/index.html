@@ -1158,6 +1158,8 @@
       <div class="modal-actions">
         <button class="ghost" id="btnConnectId" type="button"
           title="从当前行 request 提取 connectId，按记录所在小时在新标签查询 requestid">查询 connectId</button>
+        <button class="ghost" id="btnRequestTrace" type="button"
+          title="读取当前行 requestid，在相同数据源的新标签中自动查询 request LIKE '%当前requestid%'，并按当前记录的 day/hour 限定查询范围">查询关联 request</button>
         <button class="ghost" id="btnRawLog" type="button"
                 title="用当前行的 requestid 在新标签中到 hive.kodofs2 查询原始日志">获取原始日志</button>
         <button class="ghost" id="btnOriginTrace" type="button"
@@ -1278,7 +1280,9 @@
     return;
   }
 
-  const DEFAULT_EXCLUDED = ['version', 'hitinfo', 'httpreferer', 'httplocation', 'latency'];
+  const DEFAULT_EXCLUDED = ['version', 'hitinfo', 'httpreferer', 'httplocation', 'latency',
+    'errorcode', 'errorinfo', 'errordetail', 'transprotocol', 'scheme', 'domain', 'uid',
+    'upstreamuri', 'publisher', 'master', 'innerfilepath', 'day', 'hour', 'innerreporttime', 'minute', 'url'];
 
   // 折叠区块的 setCollapsed 句柄：{bodyId: (collapsed)=>void}，由 setupCollapsibles 填充
   const COLLAPSE_SETTERS = {};
@@ -4405,7 +4409,12 @@
     $('btnIpAll').disabled = !ip || narrow;
     const connect = detailConnectQuery();
     $('btnConnectId').disabled = !!connect.error;
-    $('btnConnectId').title = connect.error || ('查询 requestid = ' + connect.requestid + '，hour = ' + connect.hour);
+    $('btnConnectId').title = '从当前行 request 的 URL 参数中提取 connectId，在相同数据源的新标签中按 requestid = connectId 和记录所在 day/hour 自动查询。'
+      + (connect.error || ('本次 requestid = ' + connect.requestid + '，day = ' + connect.day + '，hour = ' + connect.hour));
+    const requestQuery = detailRequestQuery();
+    $('btnRequestTrace').disabled = !!requestQuery.error;
+    $('btnRequestTrace').title = '读取当前行 requestid，在相同数据源的新标签中自动查询 request LIKE \'%当前requestid%\'，并按当前记录的 day/hour 限定查询范围。'
+      + (requestQuery.error || ('本次 requestid = ' + requestQuery.requestid + '，day = ' + requestQuery.day + '，hour = ' + requestQuery.hour));
     closeDetailFilterPop();
     $('detailModal').classList.add('show');
   }
@@ -4500,7 +4509,7 @@
 
   // 顶部短暂提示，避免左侧面板滚动位置不佳时看不到新增条件
   let toastTimer = null;
-  function showToast(msg) {
+  function showToast(msg, duration = 2600) {
     let el = $('appToast');
     if (!el) {
       el = document.createElement('div');
@@ -4511,7 +4520,7 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => el.classList.remove('show'), duration);
   }
 
   // 详情弹窗缓存行中的某列值（大小写不敏感）
@@ -4702,9 +4711,37 @@
     return Object.fromEntries(q);
   }
 
+  function detailRequestQuery() {
+    if (currentIsNarrow()) return { error: '窄表没有 request/hour，无法查询关联 request' };
+    const requestid = detailValue('requestid');
+    if (!requestid) return { error: '当前行没有 requestid，无法查询关联 request' };
+    const time = tsDayHour(detailValue('ts'));
+    const day = dayForTable(detailValue('day')) || time.day;
+    const hour = pad2(detailValue('hour')) || time.hour;
+    if (!day || !/^(?:[01]\d|2[0-3])$/.test(hour)) {
+      return { error: '当前行缺少有效的 day/hour 或 ts，无法确定查询小时' };
+    }
+    return { requestid, day, hour };
+  }
+
+  function traceRequest() {
+    const query = detailRequestQuery();
+    if (query.error) {
+      setDetailHint(query.error, 'err');
+      return;
+    }
+    openQueryTab(Object.assign(currentSourceParams(), query, {
+      connectquery: '1',
+      requestContains: '1',
+      autorun: '1',
+      title: '关联 request ' + query.requestid,
+    }));
+  }
+
   async function applyConnectQueryParams(p) {
     await applyJumpTable(p);
-    $('fRequestId').value = p.requestid || '';
+    $('fRequestId').value = p.requestContains === '1' ? '' : (p.requestid || '');
+    $('fRequest').value = p.requestContains === '1' ? (p.requestid || '') : '';
     $('fDay').value = p.day || '';
     $('fHour').value = p.hour || '';
     $('fHourMode').value = 'eq';
@@ -5435,6 +5472,23 @@
     $('btnOriginTrace').addEventListener('click', traceOrigin);
     $('btnRawLog').addEventListener('click', traceRawLog);
     $('btnConnectId').addEventListener('click', traceConnectId);
+    $('btnRequestTrace').addEventListener('click', traceRequest);
+    const detailButtonHelp = {
+      btnRawLog: '读取当前行 requestid，在新标签中切换到 hive.kodofs2 原始日志表，以 body 包含该 requestid 为条件查询，并根据记录时间设置分区范围。',
+      btnOriginTrace: '读取当前行 upstreamrequestid，在新标签中排查对应的回源请求，而不是使用当前行自身的 requestid。',
+      btnReqidAll: '读取当前行 requestid 和 starttime，在新标签中查询 requestid 相等且 ts 不早于 starttime 的全部数据；指定了 hour 结束值时使用该小时上界，否则使用 starttime 后 3 小时作为时间上界。',
+      btnIpAll: '从当前行 remoteaddr 提取用户 IP，在新标签中查询该 IP 的相关请求数据。',
+      btnCloseModal: '关闭行详情弹窗，返回当前查询结果，不会清空查询条件或结果。',
+    };
+    const showDetailButtonHelp = (event) => {
+      const button = event.target.closest('button');
+      if (!button || !button.closest('#detailModal .modal-actions')) return;
+      if (event.relatedTarget && button.contains(event.relatedTarget)) return;
+      const help = detailButtonHelp[button.id] || button.title;
+      if (help) showToast(help + (button.disabled ? ' 当前记录缺少所需字段，此操作不可用。' : ''), 10000);
+    };
+    $('detailModal').addEventListener('mouseover', showDetailButtonHelp);
+    $('detailModal').addEventListener('focusin', showDetailButtonHelp);
     $('btnReqidAll').addEventListener('click', traceReqidAll);
     $('btnIpAll').addEventListener('click', traceIpAll);
     $('detailModal').addEventListener('click', (e) => {
