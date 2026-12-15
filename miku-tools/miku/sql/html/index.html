@@ -1156,6 +1156,8 @@
     <div class="modal-head">
       <b>行详情</b>
       <div class="modal-actions">
+        <button class="ghost" id="btnConnectId" type="button"
+          title="从当前行 request 提取 connectId，按记录所在小时在新标签查询 requestid">查询 connectId</button>
         <button class="ghost" id="btnRawLog" type="button"
                 title="用当前行的 requestid 在新标签中到 hive.kodofs2 查询原始日志">获取原始日志</button>
         <button class="ghost" id="btnOriginTrace" type="button"
@@ -4259,6 +4261,9 @@
     $('btnRawLog').disabled = !reqid;
     $('btnReqidAll').disabled = !reqid || !startNs || narrow;
     $('btnIpAll').disabled = !ip || narrow;
+    const connect = detailConnectQuery();
+    $('btnConnectId').disabled = !!connect.error;
+    $('btnConnectId').title = connect.error || ('查询 requestid = ' + connect.requestid + '，hour = ' + connect.hour);
     closeDetailFilterPop();
     $('detailModal').classList.add('show');
   }
@@ -4513,6 +4518,57 @@
       schema: $('schema') ? $('schema').value.trim() : '',
       table: $('table') ? $('table').value.trim() : '',
     };
+  }
+
+  function detailConnectQuery() {
+    if (currentIsNarrow()) return { error: '窄表没有 requestid/hour，无法按 connectId 查询' };
+    const request = detailValue('request');
+    const target = request.match(/^\S+\s+(\S+)(?:\s+HTTP\/\S+)?$/i);
+    let requestid = '';
+    try {
+      requestid = new URL(target ? target[1] : request, location.href).searchParams.get('connectId') || '';
+    } catch (e) {}
+    if (!requestid.trim()) return { error: '当前行 request 中没有有效的 connectId' };
+    const time = tsDayHour(detailValue('ts'));
+    const day = time.day || dayForTable(detailValue('day'));
+    const hour = time.hour || pad2(detailValue('hour'));
+    if (!day || !/^(?:[01]\d|2[0-3])$/.test(hour)) {
+      return { error: '当前行缺少有效的 ts 或 day/hour，无法确定查询小时' };
+    }
+    return { requestid: requestid, day: day, hour: hour };
+  }
+
+  function traceConnectId() {
+    const query = detailConnectQuery();
+    if (query.error) {
+      setDetailHint(query.error, 'err');
+      return;
+    }
+    openQueryTab(Object.assign(currentSourceParams(), {
+      connectquery: '1',
+      requestid: query.requestid,
+      day: query.day,
+      hour: query.hour,
+      autorun: '1',
+      title: 'connectId ' + query.requestid,
+    }));
+  }
+
+  function readConnectQueryParams() {
+    const q = new URLSearchParams(location.search);
+    if (q.get('connectquery') !== '1') return null;
+    return Object.fromEntries(q);
+  }
+
+  async function applyConnectQueryParams(p) {
+    await applyJumpTable(p);
+    $('fRequestId').value = p.requestid || '';
+    $('fDay').value = p.day || '';
+    $('fHour').value = p.hour || '';
+    $('fHourMode').value = 'eq';
+    $('fHourEnd').value = '';
+    syncRangeInputs();
+    buildSQL();
   }
 
   // 筛选条件里明确填了 hour 结束值（范围模式）才算「指定了 end hour」
@@ -5236,6 +5292,7 @@
     });
     $('btnOriginTrace').addEventListener('click', traceOrigin);
     $('btnRawLog').addEventListener('click', traceRawLog);
+    $('btnConnectId').addEventListener('click', traceConnectId);
     $('btnReqidAll').addEventListener('click', traceReqidAll);
     $('btnIpAll').addEventListener('click', traceIpAll);
     $('detailModal').addEventListener('click', (e) => {
@@ -7055,7 +7112,8 @@
     const rawlog = readRawLogParams();
     const reqidall = readReqidAllParams();
     const ipall = readIpAllParams();
-    const srcJump = rawlog || reqidall || ipall;
+    const connectquery = readConnectQueryParams();
+    const srcJump = rawlog || reqidall || ipall || connectquery;
     if (srcJump) {
       if (srcJump.cluster && $('cluster')
         && Array.from($('cluster').options).some((o) => o.value === srcJump.cluster)) {
@@ -7069,6 +7127,11 @@
     await loadSchemas($('catalog').value.trim() || 'hive_miku');
     // 页面加载后自动触发一次「加载表」，并自动选中默认表、拉取字段
     await loadTablesFlow();
+    if (connectquery) {
+      await applyConnectQueryParams(connectquery);
+      if (connectquery.autorun === '1') await runQuery();
+      return;
+    }
     // 「获取原始日志」新标签：填 day/minute/body 后自动执行
     if (rawlog) {
       await applyRawLogParams(rawlog);
