@@ -5480,15 +5480,7 @@
       btnIpAll: '从当前行 remoteaddr 提取用户 IP，在新标签中查询该 IP 的相关请求数据。',
       btnCloseModal: '关闭行详情弹窗，返回当前查询结果，不会清空查询条件或结果。',
     };
-    const showDetailButtonHelp = (event) => {
-      const button = event.target.closest('button');
-      if (!button || !button.closest('#detailModal .modal-actions')) return;
-      if (event.relatedTarget && button.contains(event.relatedTarget)) return;
-      const help = detailButtonHelp[button.id] || button.title;
-      if (help) showToast(help + (button.disabled ? ' 当前记录缺少所需字段，此操作不可用。' : ''), 10000);
-    };
-    $('detailModal').addEventListener('mouseover', showDetailButtonHelp);
-    $('detailModal').addEventListener('focusin', showDetailButtonHelp);
+    Object.entries(detailButtonHelp).forEach(([id, help]) => { $(id).title = help; });
     $('btnReqidAll').addEventListener('click', traceReqidAll);
     $('btnIpAll').addEventListener('click', traceIpAll);
     $('detailModal').addEventListener('click', (e) => {
