@@ -3119,6 +3119,141 @@
     return collectDedicatedConds().concat(collectExtraFilterCondsForPreset());
   }
 
+  function sqlFilterTokens(sql) {
+    const pattern = /\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][A-Za-z0-9_]*|>=|<=|<>|!=|-?\d+(?:\.\d+)?|[^\s]/gy;
+    const tokens = [];
+    let match;
+    let depth = 0;
+    while ((match = pattern.exec(sql))) {
+      const text = match[0];
+      if (/^\s|^--|^\/\*/.test(text)) continue;
+      if (text === ')') depth--;
+      if (depth < 0) throw new Error('括号尚未配对');
+      tokens.push({ text, start: match.index, end: pattern.lastIndex, depth });
+      if (text === '(') depth++;
+    }
+    if (depth) throw new Error('括号尚未配对');
+    return tokens;
+  }
+
+  function parseSQLFilterConds(sql) {
+    const tokens = sqlFilterTokens(sql);
+    const where = tokens.findIndex((token) => token.depth === 0 && /^where$/i.test(token.text));
+    if (where < 0) {
+      if (!tokens.some((token) => token.depth === 0 && /^from$/i.test(token.text))) {
+        throw new Error('请完成 SELECT / FROM 语句');
+      }
+      return [];
+    }
+    const tail = tokens.slice(where + 1);
+    const end = tail.findIndex((token) => token.depth === 0 && /^(group|having|order|limit|offset|fetch|union|intersect|except|;)$/i.test(token.text));
+    const body = end < 0 ? tail : tail.slice(0, end);
+    const clauses = [];
+    let clause = [];
+    body.forEach((token) => {
+      if (token.depth === 0 && /^and$/i.test(token.text)) {
+        clauses.push(clause);
+        clause = [];
+      } else {
+        clause.push(token);
+      }
+    });
+    clauses.push(clause);
+    const literal = (raw) => {
+      const text = raw.trim();
+      if (/^(?:(?:DATE|TIMESTAMP)\s+)?'(?:''|[^'])*'$/i.test(text)) {
+        return text.slice(text.indexOf("'") + 1, -1).replace(/''/g, "'");
+      }
+      if (/^(?:-?\d+(?:\.\d+)?|true|false)$/i.test(text)) return text;
+      throw new Error('暂不支持该条件值: ' + text);
+    };
+    const conditions = [];
+    clauses.forEach((parts) => {
+      const text = parts.length ? sql.slice(parts[0].start, parts[parts.length - 1].end).trim() : '';
+      if (/^1\s*=\s*1$/.test(text)) return;
+      const match = text.match(/^("(?:""|[^"])+"|[A-Za-z_][A-Za-z0-9_]*)\s*(NOT\s+IN|NOT\s+LIKE|IN|LIKE|>=|<=|<>|!=|=)\s*([\s\S]+)$/i);
+      if (!match) throw new Error('暂不支持该条件: ' + text);
+      const field = match[1].replace(/^"|"$/g, '').replace(/""/g, '"');
+      let op = match[2].toLowerCase().replace(/\s+/g, ' ');
+      if (op === '<>') op = '!=';
+      const raw = match[3].trim();
+      let value;
+      if (op === 'in' || op === 'not in') {
+        if (!/^\([\s\S]*\)$/.test(raw)) throw new Error('IN 列表尚未完成');
+        const values = raw.slice(1, -1);
+        const commas = sqlFilterTokens(values).filter((token) => token.depth === 0 && token.text === ',');
+        let start = 0;
+        const items = commas.map((token) => {
+          const item = literal(values.slice(start, token.start));
+          start = token.end;
+          return item;
+        });
+        items.push(literal(values.slice(start)));
+        if (items.some((item) => item.includes(','))) throw new Error('列表值含逗号，无法映射到筛选输入框');
+        value = items.join(',');
+      } else {
+        value = literal(raw);
+      }
+      if (op === 'like' || op === 'not like') {
+        if (!/^%[\s\S]*%$/.test(value)) throw new Error('LIKE 仅支持 %包含值% 的筛选形式');
+        value = value.slice(1, -1);
+      }
+      if (op === '>=' || op === '<=') {
+        let range = conditions.find((cond) => cond.field.toLowerCase() === field.toLowerCase() && cond.op === 'range');
+        if (!range) {
+          range = { field, op: 'range', value: '', value2: '' };
+          conditions.push(range);
+        }
+        const key = op === '>=' ? 'value' : 'value2';
+        if (range[key]) throw new Error('同一字段存在重复范围条件');
+        range[key] = value;
+      } else {
+        conditions.push({ field, op, value, value2: '' });
+      }
+    });
+    return conditions;
+  }
+
+  function syncFiltersFromSQL() {
+    let conditions;
+    try {
+      conditions = parseSQLFilterConds($('sqlBox').value);
+    } catch (err) {
+      setStatus('SQL 未回填筛选条件: ' + err.message, 'err');
+      return;
+    }
+    const specs = presetFieldSpecs();
+    Object.values(specs).forEach((spec) => {
+      spec.fields.concat(spec.endField || []).forEach((id) => { $(id).value = ''; });
+      if (spec.opSel) $(spec.opSel).value = '=';
+      if (spec.modeSel) $(spec.modeSel).value = 'eq';
+    });
+    $('fCustomerSource').checked = false;
+    extraFilterRows().forEach((row) => row.remove());
+    state.presetPrev = {};
+    state.presetFields = [];
+    state.presetRows = [];
+    const used = new Set();
+    conditions.forEach((cond) => {
+      const key = cond.field.toLowerCase();
+      const spec = specs[key];
+      if (key === 'customersource' && cond.op === '=' && /^true$/i.test(cond.value) && !used.has(key) && !currentIsNarrow()) {
+        $('fCustomerSource').checked = true;
+      } else if (spec && spec.ops.includes(cond.op) && !used.has(key)
+        && spec.fields.every((id) => $(id).tagName !== 'SELECT' || Array.from($(id).options).some((option) => option.value === cond.value))) {
+        writePresetField(spec, cond.value, cond);
+      } else {
+        addExtraFilterRow(cond);
+      }
+      used.add(key);
+    });
+    state.presetPrev = {};
+    if (!extraFilterRows().length) addExtraFilterRow();
+    syncRangeInputs();
+    syncExtraFilterOps();
+    setStatus('已根据 SQL 更新筛选条件', 'ok');
+  }
+
   function collectCurrentPresetExtras() {
     return {
       order_by: ($('fOrderBy') && $('fOrderBy').value.trim()) || '',
@@ -3285,11 +3420,8 @@
   function syncSaveCurrentPresetBtn() {
     const btn = $('btnSaveCurrentPreset');
     if (!btn) return;
-    const custom = !state.activePreset;
-    btn.disabled = !custom;
-    btn.title = custom
-      ? '把当前筛选、排序、分组、优先字段、排除字段保存为自定义预设'
-      : '请先切到「自定义」再保存当前筛选为预设';
+    btn.disabled = false;
+    btn.title = '把当前筛选、排序、分组、优先字段、排除字段保存为自定义预设';
   }
 
   function applyPreset(name) {
@@ -3544,11 +3676,15 @@
   // editingPresetName：正在编辑的预设原名（为空表示新增）
   let editingPresetName = '';
   let pendingPresetExtras = null;
+  let pendingPresetSourceName = '';
 
   function openPresetModal(preset, opts) {
     opts = opts || {};
     editingPresetName = preset ? preset.name : '';
     pendingPresetExtras = null;
+    const selected = document.querySelector('input[name="fPreset"]:checked');
+    pendingPresetSourceName = opts.fromCurrent && state.activePreset && selected && selected.labels.length
+      ? selected.labels[0].firstChild.textContent.trim() : '';
     $('presetModalTitle').textContent = opts.fromCurrent
       ? '保存当前为预设'
       : (preset ? '编辑预设：' + preset.name : '添加预设');
@@ -3579,10 +3715,16 @@
     $('presetModal').classList.remove('show');
     editingPresetName = '';
     pendingPresetExtras = null;
+    pendingPresetSourceName = '';
   }
 
   async function savePreset() {
     const name = $('presetName').value.trim();
+    if (!editingPresetName && (name === pendingPresetSourceName || state.presets.some((preset) => preset.name === name))) {
+      $('presetModalStatus').textContent = '预设名称已存在，请使用不同的名称';
+      $('presetModalStatus').className = 'status err';
+      return;
+    }
     if (!name) {
       $('presetModalStatus').textContent = '请填写预设名称';
       $('presetModalStatus').className = 'status err';
@@ -4968,6 +5110,7 @@
 
   /* ---------------- 事件绑定 ---------------- */
   function bindInputs() {
+    $('sqlBox').addEventListener('input', syncFiltersFromSQL);
     const autoIds = ['fStream', 'fApp', 'fAppOp', 'fNodeId', 'fNodeIdOp', 'fDay', 'fHour', 'fHourEnd', 'fMinute', 'fMinuteEnd', 'fProtocol',
       'fType', 'fRequestId', 'fRequest', 'fLocalIp', 'fRemoteIp', 'fHttpCode',
       'fHttpCodeOp', 'fStatus', 'fStatusOp', 'fErrDetail', 'fErrDetailOp',
@@ -5078,7 +5221,6 @@
     // 用户自定义预设：添加 / 保存当前 / 编辑弹窗
     if ($('btnSaveCurrentPreset')) {
       $('btnSaveCurrentPreset').addEventListener('click', () => {
-        if (state.activePreset) return;
         openPresetModal(null, { fromCurrent: true });
       });
     }
