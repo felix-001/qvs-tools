@@ -158,12 +158,11 @@ const (
 
 func (m *NodeMgr) LoadNodes() {
 	log.Println("LoadNodes")
-	// -from-redis=true 时保持原有逻辑：优先读 /tmp/allnodes.json，读不到再从 redis 拉取。
-	// 默认为 false，改为从 lived 运行时接口拉取，成功后再写入 /tmp/allnodes.json 缓存。
+	// 优先读 /tmp/allnodes.json；没有缓存再按来源拉取（默认 HTTP，-from-redis 走 redis）。
+	if m.LoadNodesFromFile(allNodesCacheFile) {
+		return
+	}
 	if m.conf != nil && m.conf.FromRedis {
-		if m.LoadNodesFromFile(allNodesCacheFile) {
-			return
-		}
 		m.loadNodesFromRedis()
 		return
 	}

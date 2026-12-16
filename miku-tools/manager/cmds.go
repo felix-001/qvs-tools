@@ -445,14 +445,20 @@ func (m *CommandManager) CmdIpv6Records() *Command {
 
 func (m *CommandManager) CmdDns() *Command {
 	handler := func() {
+		if m.config.Filter {
+			m.nodeMgr.FilterDnsRecords()
+			return
+		}
 		m.miku.Dns()
 	}
 	cmd := &Command{
 		Desc: "dump dns记录列表, -doman <domain> -host <host, 可选> -del <是否删除, default: false> -id <record id> \n\texample: " +
 			"-domain \"mikudns.com\"  -host \"qn-kuai-flv-yq.njyqkj0ksyz.com.subscribe\"\n" +
-			"\t如果不指定-host则是获取所有记录",
-		Handler:    handler,
-		NeedDnsPod: true,
+			"\t如果不指定-host则是获取所有记录\n" +
+			"\t-filter 过滤本地 dns csv：匹配 allnodes IP，输出带 nodeid/machineid 的新 csv",
+		Handler:      handler,
+		NeedDnsPod:   true,
+		NeedNodeInfo: true,
 	}
 	return cmd
 }

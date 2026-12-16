@@ -200,6 +200,7 @@ type Config struct {
 	HeadReq               bool
 	UpdateConf            bool
 	Enable                bool
+	Filter                bool
 	HeaderMap             HeaderMap
 	CK                    CkConfig              `json:"ck" yaml:"ck"`
 	Ak                    string                `json:"ak" yaml:"ak"`
@@ -452,6 +453,7 @@ func (c *Config) ParseConsole() {
 	flag.IntVar(&c.Pr, "pr", 0, "pr")
 	flag.BoolVar(&c.UpdateConf, "update_conf", false, "update conf")
 	flag.BoolVar(&c.Enable, "enable", false, "是否开启")
+	flag.BoolVar(&c.Filter, "filter", false, "过滤dns记录：匹配节点IP并输出带nodeid/machineid的csv")
 	flag.BoolVar(&c.Force, "force", false, "是否强制覆盖远端 miku")
 	flag.StringVar(&c.Line, "line", "", "line")
 	flag.BoolVar(&c.Del, "del", false, "是否删除")

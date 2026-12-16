@@ -107,3 +107,96 @@ func (m *NodeMgr) ClearDns() {
 	}
 	log.Printf("cleardns done scanned=%d matched=%d output=%s", scanned, matched, output)
 }
+
+const defaultFilterDnsCSV = "/Users/liyuanquan/workspace/tmp/dns_records_cloudvdn.com_20261112_120902.csv"
+
+func (m *NodeMgr) FilterDnsRecords() {
+	input := defaultFilterDnsCSV
+	output := filepath.Join("/Users/liyuanquan/workspace/tmp",
+		fmt.Sprintf("dns_records_cloudvdn.com_20261112_120902_matched_%s.csv", time.Now().Format("20060102_150405")))
+
+	ipToNode := make(map[string]*commonModel.RtNode)
+	for _, node := range m.allNodesMap {
+		if node == nil {
+			continue
+		}
+		for _, ipInfo := range node.Ips {
+			ip := strings.TrimSpace(ipInfo.Ip)
+			if ip == "" {
+				continue
+			}
+			if _, exists := ipToNode[ip]; !exists {
+				ipToNode[ip] = node
+			}
+		}
+	}
+	log.Println("filter dns ip map size:", len(ipToNode), "nodes:", len(m.allNodesMap))
+
+	inFile, err := os.Open(input)
+	if err != nil {
+		log.Println("filter dns open input csv err:", err)
+		return
+	}
+	defer inFile.Close()
+
+	outFile, err := os.Create(output)
+	if err != nil {
+		log.Println("filter dns create output csv err:", err)
+		return
+	}
+	defer outFile.Close()
+
+	reader := csv.NewReader(inFile)
+	reader.FieldsPerRecord = -1
+	writer := csv.NewWriter(outFile)
+	defer writer.Flush()
+
+	scanned := 0
+	matched := 0
+	first := true
+	for {
+		row, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			log.Println("filter dns read csv err:", err)
+			return
+		}
+		if first {
+			first = false
+			header := append(append([]string{}, row...), "NodeId", "MachineId")
+			if err := writer.Write(header); err != nil {
+				log.Println("filter dns write header err:", err)
+				return
+			}
+			if len(row) > 0 && row[0] == "RecordId" {
+				continue
+			}
+		}
+		if len(row) < 2 {
+			continue
+		}
+		scanned++
+		ip := strings.TrimSpace(row[1])
+		if ip == "" {
+			continue
+		}
+		node, ok := ipToNode[ip]
+		if !ok {
+			continue
+		}
+		out := append(append([]string{}, row...), node.Id, node.MachineId)
+		if err := writer.Write(out); err != nil {
+			log.Println("filter dns write row err:", err)
+			return
+		}
+		matched++
+	}
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		log.Println("filter dns flush err:", err)
+		return
+	}
+	log.Printf("filter dns done scanned=%d matched=%d output=%s", scanned, matched, output)
+}
