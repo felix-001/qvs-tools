@@ -29,6 +29,10 @@
       document.documentElement.classList.add('chart-root');
       return;
     }
+    if (/[?&]dispatchReport=1(?:[&#]|$)/.test(location.search)) {
+      document.documentElement.classList.add('dispatch-report-root');
+      return;
+    }
     if (embedded || /[?&]embed=1(?:[&#]|$)/.test(location.search)) return;
     document.documentElement.classList.add('tab-root');
   })();
@@ -502,6 +506,13 @@
   html.report-root > body > .col-pop,
   html.report-root #tabShell,
   html.report-root #chartShell { display: none !important; }
+  html.dispatch-report-root body { padding: 0; }
+  html.dispatch-report-root > body > h1,
+  html.dispatch-report-root > body > .layout,
+  html.dispatch-report-root > body > .modal,
+  html.dispatch-report-root > body > .col-pop,
+  html.dispatch-report-root #tabShell,
+  html.dispatch-report-root #chartShell { display: none !important; }
   .ir-head { background:#fff; border:1px solid #e3e6ea; border-radius:8px; padding:14px 16px; margin-bottom:12px; }
   .ir-head h2 { margin:0 0 6px; font-size:19px; }
   .ir-meta { color:#666; font-size:12px; }
@@ -1063,6 +1074,10 @@
             <input type="checkbox" id="fIdleStream">
             <label for="fIdleStream" title="勾选后，执行查询前会校验筛选条件是否包含 status = 'idle stream'；查询成功后逐条排查">排查 idle stream</label>
           </div>
+          <div class="chk">
+            <input type="checkbox" id="fDispatchRate">
+            <label for="fDispatchRate">调度成功率</label>
+          </div>
         </div>
         <div id="idleStreamOpts" style="display:none">
           <div class="row">
@@ -1083,6 +1098,17 @@
               <button class="ghost" id="btnIdleReport" type="button" style="width:100%"
                       title="把最近一次 idle stream 排查结果在新标签中重新打开">打开上次排查报告</button>
             </div>
+          </div>
+        </div>
+        <div id="dispatchRateOpts" style="display:none">
+          <div class="row">
+            <div>
+              <label class="fl">时间粒度（分钟）</label>
+              <input type="number" id="fDispatchGranularity" value="5" min="1" max="1440">
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:4px">
+            <div class="status" id="dispatchRateHint"></div>
           </div>
         </div>
       </div>
@@ -1271,6 +1297,10 @@
   }
   if (document.documentElement.classList.contains('chart-root')) {
     setupChartPage();
+    return;
+  }
+  if (document.documentElement.classList.contains('dispatch-report-root')) {
+    setupDispatchReportPage();
     return;
   }
   // idle stream 排查报表：?idleReport=1&reportId=xxx（独立页面，不依赖查询界面）
@@ -3823,6 +3853,21 @@
       expandSection('pipelineBody');
       return;
     }
+    if (dispatchRateOn()) {
+      const validation = dispatchRateValidation();
+      if (validation) {
+        setStatus(validation, 'err');
+        showToast(validation);
+        expandSection('pipelineBody');
+        return;
+      }
+      runDispatchRatePipeline({ cluster: clusterName() }).catch((err) => {
+        const msg = '调度成功率查询失败: ' + (err && err.message ? err.message : String(err));
+        setStatus(msg, 'err');
+        showToast(msg);
+      });
+      return;
+    }
 
     const requestId = 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
     state.requestId = requestId;
@@ -5544,6 +5589,16 @@
       idleChk.addEventListener('change', syncIdleOpts);
       syncIdleOpts();
     }
+    const dispatchChk = $('fDispatchRate');
+    if (dispatchChk) {
+      const syncDispatchOpts = () => {
+        const box = $('dispatchRateOpts');
+        if (box) box.style.display = dispatchChk.checked ? '' : 'none';
+        if (dispatchChk.checked) expandSection('pipelineBody');
+      };
+      dispatchChk.addEventListener('change', syncDispatchOpts);
+      syncDispatchOpts();
+    }
     const btnIdleReport = $('btnIdleReport');
     if (btnIdleReport) btnIdleReport.addEventListener('click', reopenIdleReport);
   }
@@ -5585,6 +5640,137 @@
     if (/status +in *\([^)]*'idle stream'/.test(s)) return true;
     if (/status +in *\([^)]*"idle stream"/.test(s)) return true;
     return false;
+  }
+
+  function dispatchRateOn() {
+    return !!($('fDispatchRate') && $('fDispatchRate').checked);
+  }
+
+  function dispatchRateValidation() {
+    const start = ($('fHour') && $('fHour').value || '').trim();
+    const mode = $('fHourMode') && $('fHourMode').value;
+    const end = ($('fHourEnd') && $('fHourEnd').value || '').trim();
+    const granularity = parseInt($('fDispatchGranularity') && $('fDispatchGranularity').value, 10);
+    if (!start || !/^\d{1,2}$/.test(start) || Number(start) > 23) return '已拒绝执行：勾选「调度成功率」时，起始 hour 必须填写 00-23。';
+    if (mode === 'range' && (!end || !/^\d{1,2}$/.test(end) || Number(end) > 23)) return '已拒绝执行：勾选「调度成功率」时，结束 hour 必须填写 00-23。';
+    if (mode === 'range' && Number(end) < Number(start)) return '已拒绝执行：调度成功率的结束 hour 不能早于起始 hour。';
+    if (!Number.isFinite(granularity) || granularity < 1 || granularity > 1440) return '已拒绝执行：时间粒度必须是 1-1440 分钟。';
+    return '';
+  }
+
+  function dispatchTableRef() {
+    const parts = [];
+    const catalog = $('catalog').value.trim();
+    const schema = $('schema').value.trim();
+    const table = ($('table') && $('table').value.trim()) || DEFAULT_TABLE;
+    if (catalog) parts.push(ident(catalog));
+    if (schema) parts.push(ident(schema));
+    parts.push(ident(table));
+    return parts.join('.');
+  }
+
+  function dispatchHourList() {
+    const start = Number(($('fHour').value || '').trim());
+    const end = $('fHourMode').value === 'range' ? Number(($('fHourEnd').value || '').trim()) : start;
+    const hours = [];
+    for (let hour = start; hour <= end; hour += 1) hours.push(String(hour).padStart(2, '0'));
+    return hours;
+  }
+
+  function dispatchAppCond() {
+    const app = $('fApp').value.trim();
+    if (!app) return '';
+    const values = splitCommaList(app);
+    const op = $('fAppOp').value;
+    if (!values.length) return '';
+    if (op === 'in' || op === 'not in') return 'appname ' + op.toUpperCase() + ' (' + values.map(sqlStr).join(', ') + ')';
+    return 'appname ' + op + ' ' + sqlStr(values[0]);
+  }
+
+  function dispatchSQL(hour, connected, granularity) {
+    const bucket = "date_format(from_unixtime(floor(CAST(ts AS double) / 1000000000 / "
+      + (granularity * 60) + ') * ' + (granularity * 60) + "), '%Y-%m-%d %H:%i')";
+    const remoteIsp = "ipresolve(COALESCE(REGEXP_EXTRACT(remoteaddr, '^(?:\\[)?([0-9a-fA-F:.]+)(?:\\])?:\\d*$', 1), remoteaddr), 'isp')";
+    const remoteRegion = "ipresolve(COALESCE(REGEXP_EXTRACT(remoteaddr, '^(?:\\[)?([0-9a-fA-F:.]+)(?:\\])?:\\d*$', 1), remoteaddr), 'region')";
+    const select = connected ? 'COUNT(DISTINCT requestid)' : 'COUNT(*)';
+    const conds = ['day = ' + sqlStr($('fDay').value.trim()), 'hour = ' + sqlStr(hour), "type = 'player'", "protocol = 'flv'"];
+    conds.push('httpresponsecode ' + (connected ? '!= 302' : '= 302'));
+    const appCond = dispatchAppCond();
+    if (appCond) conds.push(appCond);
+    return 'SELECT nodeid, ' + bucket + ' AS time, ' + remoteIsp + ' AS "remote-isp", '
+      + remoteRegion + ' AS "remote-region", ' + select + ' AS count\n'
+      + 'FROM ' + dispatchTableRef() + '\nWHERE ' + conds.join('\n  AND ') + '\n'
+      + 'GROUP BY nodeid, ' + bucket + ', ' + remoteIsp + ', ' + remoteRegion + '\n'
+      + 'ORDER BY time, nodeid';
+  }
+
+  function dispatchRequestId(prefix) {
+    return prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  }
+
+  function dispatchReportOpen(report) {
+    const id = 'd' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    try { sessionStorage.setItem('miku-dispatch-report-' + id, JSON.stringify(report)); } catch (e) { throw new Error('报表数据过大，无法打开新标签'); }
+    const params = { dispatchReport: '1', dispatchReportId: id };
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'miku:new-tab', params }, '*');
+    } else {
+      window.open(location.pathname + '?dispatchReport=1&dispatchReportId=' + encodeURIComponent(id), '_blank');
+    }
+  }
+
+  async function runDispatchRatePipeline(opts) {
+    const hint = $('dispatchRateHint');
+    const granularity = parseInt($('fDispatchGranularity').value, 10);
+    const hours = dispatchHourList();
+    const dispatchRows = [];
+    const connectedRows = [];
+    const sqls = [];
+    for (let i = 0; i < hours.length; i += 1) {
+      const hour = hours[i];
+      const dispatchSql = dispatchSQL(hour, false, granularity);
+      const connectedSql = dispatchSQL(hour, true, granularity);
+      if (hint) hint.textContent = '查询中 ' + (i + 1) + '/' + hours.length + ' 小时';
+      const common = { cluster: opts.cluster, catalog: $('catalog').value.trim(), schema: $('schema').value.trim() };
+      const [dispatch, connected] = await Promise.all([
+        postJSON('/api/v1/query', { ...common, sql: dispatchSql, request_id: dispatchRequestId('dispatch') }),
+        postJSON('/api/v1/query', { ...common, sql: connectedSql, request_id: dispatchRequestId('connect') }),
+      ]);
+      dispatchRows.push(...(dispatch.rows || []).map((row) => ({ row, columns: dispatch.columns || [] })));
+      connectedRows.push(...(connected.rows || []).map((row) => ({ row, columns: connected.columns || [] })));
+      sqls.push({ hour, dispatch: dispatchSql, connected: connectedSql });
+    }
+    const report = buildDispatchReport(dispatchRows, connectedRows, granularity, sqls);
+    if (hint) hint.textContent = '查询完成：' + report.tableRows.length + ' 个分组';
+    dispatchReportOpen(report);
+    setStatus('调度成功率查询完成，已打开报表', 'ok');
+  }
+
+  function dispatchRowsToMap(entries) {
+    const map = new Map();
+    entries.forEach((entry) => {
+      const cols = entry.columns.map((x) => String(x).toLowerCase());
+      const get = (name) => entry.row[cols.indexOf(name)];
+      const key = [get('nodeid'), get('time'), get('remote-isp'), get('remote-region')].map((x) => String(x == null ? '' : x)).join('\u0001');
+      const old = map.get(key) || { nodeid: String(get('nodeid') || ''), time: String(get('time') || ''), isp: String(get('remote-isp') || ''), region: String(get('remote-region') || ''), count: 0 };
+      old.count += Number(get('count') || 0);
+      map.set(key, old);
+    });
+    return map;
+  }
+
+  function buildDispatchReport(dispatchEntries, connectedEntries, granularity, sqls) {
+    const dispatch = dispatchRowsToMap(dispatchEntries);
+    const connected = dispatchRowsToMap(connectedEntries);
+    const keys = new Set([...dispatch.keys(), ...connected.keys()]);
+    const tableRows = [];
+    keys.forEach((key) => {
+      const d = dispatch.get(key) || { nodeid: '', time: '', isp: '', region: '', count: 0 };
+      const c = connected.get(key) || { count: 0 };
+      tableRows.push({ nodeid: d.nodeid, time: d.time, isp: d.isp, region: d.region, dispatch: d.count, connected: c.count, rate: d.count ? c.count * 100 / d.count : null });
+    });
+    tableRows.sort((a, b) => (a.time + a.nodeid).localeCompare(b.time + b.nodeid));
+    return { granularity, sqls, tableRows };
   }
 
   function idleTableRef() {
@@ -7261,6 +7447,97 @@
     }
     if (payload.type === 'pie') renderChartPie(box, payload);
     else renderChartLine(box, payload);
+  }
+
+  function dispatchReportText(value) {
+    if (value === null || value === undefined) return '';
+    return String(value);
+  }
+
+  function dispatchReportEsc(value) {
+    return dispatchReportText(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function dispatchReportChartData(rows, keyFn) {
+    const groups = new Map();
+    rows.forEach((row) => {
+      const key = keyFn(row);
+      const old = groups.get(key) || new Map();
+      const current = old.get(row.time) || { dispatch: 0, connected: 0 };
+      current.dispatch += row.dispatch;
+      current.connected += row.connected;
+      old.set(row.time, current);
+      groups.set(key, old);
+    });
+    return Array.from(groups.entries()).map(([name, values]) => ({
+      name,
+      x: Array.from(values.keys()).sort(),
+      y: Array.from(values.keys()).sort().map((time) => {
+        const value = values.get(time);
+        return value.dispatch ? value.connected * 100 / value.dispatch : null;
+      }),
+    }));
+  }
+
+  function setupDispatchReportPage() {
+    const q = new URLSearchParams(location.search);
+    const id = q.get('dispatchReportId') || '';
+    let report = null;
+    try { report = JSON.parse(sessionStorage.getItem('miku-dispatch-report-' + id) || 'null'); } catch (e) { report = null; }
+    const shell = document.createElement('div');
+    shell.style.cssText = 'padding:18px;background:#f5f6f8;min-height:100vh;color:#333;font-family:Microsoft YaHei,Arial,sans-serif';
+    document.body.appendChild(shell);
+    if (!report || !report.tableRows) {
+      shell.innerHTML = '<div style="padding:24px;color:#c62828">报表数据已失效，请重新执行调度成功率查询。</div>';
+      return;
+    }
+    document.title = '调度成功率';
+    const rows = report.tableRows;
+    const nodeids = Array.from(new Set(rows.map((r) => r.nodeid))).filter(Boolean).sort();
+    shell.innerHTML = '<h2 style="margin:0 0 12px">调度成功率（时间粒度：' + report.granularity + ' 分钟）</h2>'
+      + '<details style="background:#fff;padding:10px;margin-bottom:12px"><summary>原始 SQL 请求（' + report.sqls.length + ' 个小时）</summary>'
+      + report.sqls.map((x) => '<h4>hour = ' + dispatchReportEsc(x.hour) + '，调度返点</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.dispatch) + '</pre>'
+        + '<h4>hour = ' + dispatchReportEsc(x.hour) + '，实际建连</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.connected) + '</pre>').join('')
+      + '</details>'
+      + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>节点折线图</b><div style="max-width:360px;margin-top:8px"><input id="dispatchNodeSearch" type="text" placeholder="输入 nodeid 搜索" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:4px"><select id="dispatchNodeSelect" size="6" style="width:100%;margin-top:6px"></select></div><div id="dispatchNodeChart" style="height:420px;margin-top:10px"></div></div>'
+      + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>地域 / ISP 折线图</b><div id="dispatchRegionCharts"></div></div>'
+      + '<div style="background:#fff;padding:10px"><b>明细表</b><div style="overflow:auto;max-height:520px"><table style="border-collapse:collapse;width:100%;font-size:12px"><thead><tr>'
+      + '<th>nodeid</th><th>time</th><th>remoteIsp</th><th>remoteRegion</th><th>调度返点次数</th><th>实际建连次数</th><th>成功率(%)</th></tr></thead><tbody>'
+      + rows.map((r) => '<tr>' + [r.nodeid, r.time, r.isp, r.region, r.dispatch, r.connected, r.rate == null ? '-' : r.rate.toFixed(2)].map((v) => '<td style="border-top:1px solid #eee;padding:5px">' + dispatchReportEsc(v) + '</td>').join('') + '</tr>').join('')
+      + '</tbody></table></div></div>';
+    const nodeSelect = $('dispatchNodeSelect');
+    const nodeSearch = $('dispatchNodeSearch');
+    const fillNodes = () => {
+      const keyword = (nodeSearch.value || '').toLowerCase();
+      nodeSelect.innerHTML = nodeids.filter((n) => n.toLowerCase().indexOf(keyword) >= 0).map((n) => '<option>' + dispatchReportEsc(n) + '</option>').join('');
+      if (nodeSelect.options.length) nodeSelect.selectedIndex = 0;
+      renderNode();
+    };
+    const initLine = (dom, series, title) => {
+      if (!series.length || !window.echarts) return;
+      const chart = window.echarts.init(dom);
+      chart.setOption({ title: { text: title, left: 'center', textStyle: { fontSize: 13 } }, tooltip: { trigger: 'axis' }, legend: { type: 'scroll', bottom: 0 }, xAxis: { type: 'category', data: series[0].x }, yAxis: { type: 'value', name: '%' }, series: series.map((s) => ({ name: s.name, type: 'line', showSymbol: s.x.length < 60, data: s.y })), dataZoom: [{ type: 'inside' }, { type: 'slider', bottom: 24 }] });
+      window.addEventListener('resize', () => chart.resize());
+    };
+    const renderNode = () => {
+      const node = nodeSelect.value;
+      const box = $('dispatchNodeChart');
+      box.innerHTML = '';
+      const series = dispatchReportChartData(rows.filter((r) => r.nodeid === node), () => node);
+      const dom = document.createElement('div'); dom.style.height = '400px'; box.appendChild(dom);
+      if (window.echarts) initLine(dom, series, node || '请选择 nodeid');
+    };
+    nodeSearch.addEventListener('input', fillNodes);
+    nodeSelect.addEventListener('change', renderNode);
+    const regionGroups = dispatchReportChartData(rows, (r) => (r.region || '-') + ' / ' + (r.isp || '-'));
+    const regionBox = $('dispatchRegionCharts');
+    regionGroups.forEach((series) => {
+      const dom = document.createElement('div'); dom.style.cssText = 'height:300px;border-top:1px solid #eee;margin-top:8px'; regionBox.appendChild(dom);
+      if (window.echarts) initLine(dom, [series], series.name);
+    });
+    const ready = () => { fillNodes(); };
+    if (window.echarts) ready();
+    else loadScript('https://echarts.apache.org/en/js/vendors/echarts/dist/echarts.min.js').then(ready).catch(() => { shell.insertAdjacentHTML('afterbegin', '<div style="color:#c62828">echarts 加载失败，折线图不可用，但明细表和 SQL 仍可查看。</div>'); });
   }
 
   function setupChartPage() {
