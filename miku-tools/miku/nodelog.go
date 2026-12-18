@@ -114,7 +114,7 @@ func runNodeLog(node string, paths []string, pattern, excludePattern, filePatter
 	}
 	configFile := shellQuote("/tmp/mikutool.yaml")
 	ensureConfig := fmt.Sprintf("if [ ! -f %s ]; then echo '{}' > %s; fi", configFile, configFile)
-	command := fmt.Sprintf("%s && chmod +x %s && %s && %s -cmd sipsearch -path %s -pattern %s -exclude_pattern %s -raw %s", prepare, shellQuote(nodeLogBinary), ensureConfig, shellQuote(nodeLogBinary), shellQuote(pathArg), shellQuote(pattern), shellQuote(excludePattern), shellQuote(filePattern))
+	command := fmt.Sprintf("%s && chmod +x %s && %s && %s sipsearch -path %s -pattern %s -exclude_pattern %s -raw %s", prepare, shellQuote(nodeLogBinary), ensureConfig, shellQuote(nodeLogBinary), shellQuote(pathArg), shellQuote(pattern), shellQuote(excludePattern), shellQuote(filePattern))
 	output, err := exec.Command("qssh", node, command).CombinedOutput()
 	result := fmt.Sprintf("[NodeLog] node=%s paths=%s\n%s", node, strings.Join(paths, ","), output)
 	if err != nil {

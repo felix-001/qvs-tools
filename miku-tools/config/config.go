@@ -345,6 +345,9 @@ func Load() *Config {
 }
 
 func commandFromArgs(args []string) string {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0]
+	}
 	for i, arg := range args {
 		if strings.HasPrefix(arg, "-cmd=") {
 			return strings.TrimPrefix(arg, "-cmd=")
@@ -357,6 +360,12 @@ func commandFromArgs(args []string) string {
 }
 
 func (c *Config) ParseConsole() {
+	args := c.Args
+	command := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command = args[0]
+		args = args[1:]
+	}
 	flag.BoolVar(&c.Help, "help", false, "help")
 	flag.StringVar(&c.Cmd, "cmd", "", "需要执行的命令")
 	flag.StringVar(&c.Uid, "uid", "", "uid")
@@ -458,7 +467,10 @@ func (c *Config) ParseConsole() {
 	flag.StringVar(&c.Line, "line", "", "line")
 	flag.BoolVar(&c.Del, "del", false, "是否删除")
 
-	flag.Parse()
+	_ = flag.CommandLine.Parse(args)
+	if c.Cmd == "" {
+		c.Cmd = command
+	}
 }
 
 // HeaderMap 自定义类型用于存储多个 header

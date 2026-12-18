@@ -51,7 +51,7 @@ type wsExecSettings struct {
 // WsExec 通过 GoTTY WebSocket 在远程节点执行命令。
 func (m *Miku) WsExec(cfg *config.Config) {
 	if cfg.Node == "" {
-		log.Fatal("Usage: miku -cmd ssh -node <nodeId> [-query <command>] [-t <timeout_sec>]")
+		log.Fatal("Usage: miku ssh -node <nodeId> [-query <command>] [-t <timeout_sec>]")
 	}
 
 	cmd := cfg.Query

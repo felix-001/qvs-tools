@@ -53,11 +53,11 @@ func (m *CommandManager) CmdHttp() *Command {
 			"  qvs                            qiniuapi.com\n" +
 			"\n" +
 			"示例:\n" +
-			"  miku -cmd http -ak xxx -sk xxx -method POST -addr http://miku-lived.dooquuequezi.com/api/v1/centerauth \\\n" +
+			"  miku http -ak xxx -sk xxx -method POST -addr http://miku-lived.dooquuequezi.com/api/v1/centerauth \\\n" +
 			"    -body '{\"bucket\": \"test-bucket\"}' -header 'content-type:application/json' -detail\n" +
-			"  miku -cmd http -user mikutest -path domain -bucket mybucket -domain test.example.com\n" +
-			"  miku -cmd http -user qa -body '{\"source_path_query_sched\": \"v2\"}' -bucket liyqtest -detail -method PATCH" +
-			"  miku -cmd http -user qa -path listroom -bucket mybucket -offset 0 -limit 20",
+			"  miku http -user mikutest -path domain -bucket mybucket -domain test.example.com\n" +
+			"  miku http -user qa -body '{\"source_path_query_sched\": \"v2\"}' -bucket liyqtest -detail -method PATCH" +
+			"  miku http -user qa -path listroom -bucket mybucket -offset 0 -limit 20",
 		Handler: handler,
 	}
 	return cmd
@@ -167,10 +167,10 @@ func (m *CommandManager) CmdIpdb() *Command {
 			"  ipv6: http://<domain>/neo.ipv6.ipdb\n" +
 			"\n" +
 			"example:\n" +
-			"  miku -cmd ipdb -name ipv4\n" +
-			"  miku -cmd ipdb -name ipv6 -path /tmp/neo.ipv6.ipdb\n" +
-			"  miku -cmd ipdb -domain ipipfile.qbox.net\n" +
-			"  miku -cmd ipdb",
+			"  miku ipdb -name ipv4\n" +
+			"  miku ipdb -name ipv6 -path /tmp/neo.ipv6.ipdb\n" +
+			"  miku ipdb -domain ipipfile.qbox.net\n" +
+			"  miku ipdb",
 		Handler: handler,
 	}
 	return cmd
@@ -226,23 +226,23 @@ func (m *CommandManager) CmdNginxLog() *Command {
 			"示例 1：准备节点文件并搜索错误或超时\n" +
 			"  printf '%s\\n' 'vdn-jsyz1-dls-1-67' 'vdn-jsyz1-dls-1-66_1' \\\n" +
 			"    'vdn-jsyz1-dls-1-65_2' > /tmp/nodes.txt\n" +
-			"  miku -cmd nginxlog -query 'ERROR|timeout'\n" +
+			"  miku nginxlog -query 'ERROR|timeout'\n" +
 			"\n" +
 			"示例 2：搜索指定流或多种状态\n" +
-			"  miku -cmd nginxlog -query 'stream_id=abc123'\n" +
-			"  miku -cmd nginxlog -query 'Register|Catalog|401|500'\n" +
+			"  miku nginxlog -query 'stream_id=abc123'\n" +
+			"  miku nginxlog -query 'Register|Catalog|401|500'\n" +
 			"\n" +
 			"示例 3：使用内置节点和自定义 qvs-sip 目录\n" +
 			"  rm -f /tmp/nodes.txt\n" +
-			"  miku -cmd nginxlog -path '/home/qboxserver/qvs-sip/_package/run/' \\\n" +
+			"  miku nginxlog -path '/home/qboxserver/qvs-sip/_package/run/' \\\n" +
 			"    -pattern 'qvs-sip.log*' -query 'upstream timed out'\n" +
 			"\n" +
 			"示例 4：搜索 nginx 的 404 或 502\n" +
-			"  miku -cmd nginxlog -path '/var/log/nginx/' -pattern '*.log*' \\\n" +
+			"  miku nginxlog -path '/var/log/nginx/' -pattern '*.log*' \\\n" +
 			"    -query '404|502'\n" +
 			"\n" +
 			"查看本说明:\n" +
-			"  miku -cmd nginxlog -h",
+			"  miku nginxlog -h",
 		Handler: handler,
 	}
 }
@@ -322,12 +322,12 @@ func (m *CommandManager) CmdNodelog() *Command {
 			"  -output <文件>                   将结果追加写入本地文件；不传则打印到终端\n" +
 			"\n" +
 			"远端流程: 不存在 /home/qboxserver/liyq/miku 时，创建目录、从 qupfile.cloudvdn.com 下载压缩包、解压并 chmod +x；\n" +
-			"随后执行 /home/qboxserver/liyq/miku -cmd sipsearch -path <展开后的路径> -pattern <正则> -raw <文件名正则>。\n" +
+			"随后执行 /home/qboxserver/liyq/miku sipsearch -path <展开后的路径> -pattern <正则> -raw <文件名正则>。\n" +
 			"\n" +
 			"示例:\n" +
-			"  miku -cmd nodelog -node vdn-a,vdn-b -path '/home/qboxserver/${service}/_package/run/auditlog/sip_dump' \\\n" +
+			"  miku nodelog -node vdn-a,vdn-b -path '/home/qboxserver/${service}/_package/run/auditlog/sip_dump' \\\n" +
 			"    -path_params 'service=qvs-sip,qvs-sip1,qvs-sip2' -pattern 'Register,Catalog' -raw '.*dump.*log.*'\n" +
-			"  miku -cmd nodelog -node vdn-a -path '/home/qboxserver/${service}/_package/run/auditlog/sip_dump' \\\n" +
+			"  miku nodelog -node vdn-a -path '/home/qboxserver/${service}/_package/run/auditlog/sip_dump' \\\n" +
 			"    -path_params 'service=qvs-sip' -pattern 'Register,Catalog' -force -output /tmp/nodelog.result",
 		Handler: handler,
 	}
@@ -490,7 +490,7 @@ func (m *CommandManager) CmdDnscover() *Command {
 			"  - 两者大区+ISP 不一致时列为异常；最后输出各大区ISP 覆盖率与总覆盖率\n" +
 			"\n" +
 			"example:\n" +
-			"  miku -cmd dnscover -f /tmp/probe.csv",
+			"  miku dnscover -f /tmp/probe.csv",
 		Handler:      handler,
 		NeedIpParser: true,
 	}
@@ -674,7 +674,7 @@ func (m *CommandManager) CmdOrigin() *Command {
 			"\n" +
 			"命中记录写入 JSONL，每行包含 nodeId、streamId、sql、results\n" +
 			"example:\n" +
-			"  miku -cmd origin -f nodes.txt -t streams.txt -day 20260701 -hour 14",
+			"  miku origin -f nodes.txt -t streams.txt -day 20260701 -hour 14",
 		Handler: handler,
 	}
 }
@@ -729,8 +729,8 @@ func (m *CommandManager) CmdSql() *Command {
 			"  -port <port>              服务端口(默认: 8081)\n" +
 			"\n" +
 			"example:\n" +
-			"  miku -cmd sql\n" +
-			"  miku -cmd sql -port 9000",
+			"  miku sql\n" +
+			"  miku sql -port 9000",
 		Handler: handler,
 	}
 	return cmd
@@ -853,7 +853,7 @@ func (m *CommandManager) CmdRegister() *Command {
 			"\n" +
 			"隐式字段: localAddr 自动设为 <ip>:8080\n" +
 			"example:\n" +
-			"  miku -cmd register -bucket test-bucket -stream teststream -node node1 -domain test.com -url http://..." +
+			"  miku register -bucket test-bucket -stream teststream -node node1 -domain test.com -url http://..." +
 			" -protocol live -ip 1.2.3.4 -conn_id abc123",
 		Handler: handler,
 	}
@@ -894,8 +894,8 @@ func (m *CommandManager) CmdSsh() *Command {
 			"\n" +
 			"鉴权优先级: LINKCLOUD_AUTH 环境变量 > ws_exec.auth > auth_file > SSO 自动登录\n" +
 			"example:\n" +
-			"  miku -cmd ssh -node vdn-xxx -query hostname\n" +
-			"  miku -cmd ssh -node vdn-xxx -query 'uname -a' -t 60",
+			"  miku ssh -node vdn-xxx -query hostname\n" +
+			"  miku ssh -node vdn-xxx -query 'uname -a' -t 60",
 		Handler: handler,
 	}
 }
@@ -944,13 +944,13 @@ func (m *CommandManager) CmdSipsearch() *Command {
 			"\n" +
 			"示例:\n" +
 			"  # -path 传具体日志文件；-raw 对具体文件同样按文件名过滤\n" +
-			"  miku -cmd sipsearch -path /tmp/sip.log -pattern 'start,stream_id=[^ ]+'\n" +
+			"  miku sipsearch -path /tmp/sip.log -pattern 'start,stream_id=[^ ]+'\n" +
 			"\n" +
 			"  # -path 传目录；递归搜索目录下文件，并按文件名正则过滤\n" +
-			"  miku -cmd sipsearch -path /tmp -pattern 'Register,Catalog' -raw '.*dump.*log.*'\n" +
+			"  miku sipsearch -path /tmp -pattern 'Register,Catalog' -raw '.*dump.*log.*'\n" +
 			"\n" +
 			"  # -path 传多个文件或目录，使用逗号分隔\n" +
-			"  miku -cmd sipsearch -path /var/log/a,/var/log/b -pattern 'foo,bar' -raw '.*dump.*log.*'",
+			"  miku sipsearch -path /var/log/a,/var/log/b -pattern 'foo,bar' -raw '.*dump.*log.*'",
 		Handler: handler,
 	}
 	return cmd
@@ -964,7 +964,7 @@ func (m *CommandManager) CmdGbdev() *Command {
 		Desc: "模拟 GB28181 设备：通过 SIP UDP/TCP 向平台注册并完成 Digest 鉴权，定时发送 Keepalive，接收并响应 Catalog 查询。\n" +
 			"\n" +
 			"用法:\n" +
-			"  miku -cmd gbdev -config /path/to/gbdev.yaml\n" +
+			"  miku gbdev -config /path/to/gbdev.yaml\n" +
 			"\n" +
 			"配置示例:\n" +
 			"  server:\n" +
