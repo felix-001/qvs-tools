@@ -1106,6 +1106,10 @@
               <label class="fl">时间粒度（分钟）</label>
               <input type="number" id="fDispatchGranularity" value="5" min="1" max="1440">
             </div>
+            <div class="chk">
+              <input type="checkbox" id="fDispatchDebug">
+              <label for="fDispatchDebug">debug</label>
+            </div>
           </div>
           <div class="row" style="margin-bottom:4px">
             <div class="status" id="dispatchRateHint"></div>
@@ -5688,8 +5692,9 @@
   }
 
   function dispatchSQL(hour, connected, granularity) {
-    const bucket = "date_format(from_unixtime(floor(CAST(ts AS double) / 1000000000 / "
-      + (granularity * 60) + ') * ' + (granularity * 60) + "), '%Y-%m-%d %H:%i')";
+    const seconds = granularity * 60;
+    const bucket = "date_format(from_unixtime(floor((CAST(ts AS double) / 1000000000 + 28800) / "
+      + seconds + ') * ' + seconds + " - 28800, 'Asia/Shanghai'), '%Y-%m-%d %H:%i')";
     const remoteIsp = "ipresolve(COALESCE(REGEXP_EXTRACT(remoteaddr, '^(?:\\[)?([0-9a-fA-F:.]+)(?:\\])?:\\d*$', 1), remoteaddr), 'isp')";
     const remoteRegion = "ipresolve(COALESCE(REGEXP_EXTRACT(remoteaddr, '^(?:\\[)?([0-9a-fA-F:.]+)(?:\\])?:\\d*$', 1), remoteaddr), 'region')";
     const select = connected ? 'COUNT(DISTINCT requestid)' : 'COUNT(*)';
@@ -5698,7 +5703,8 @@
     const appCond = dispatchAppCond();
     if (appCond) conds.push(appCond);
     return 'SELECT nodeid, ' + bucket + ' AS time, ' + remoteIsp + ' AS "remote-isp", '
-      + remoteRegion + ' AS "remote-region", ' + select + ' AS count\n'
+      + remoteRegion + ' AS "remote-region", ' + select + ' AS count'
+      + (connected ? ', SUM(lagduration) AS lag_duration, SUM(costtime) AS cost_time' : '') + '\n'
       + 'FROM ' + dispatchTableRef() + '\nWHERE ' + conds.join('\n  AND ') + '\n'
       + 'GROUP BY nodeid, ' + bucket + ', ' + remoteIsp + ', ' + remoteRegion + '\n'
       + 'ORDER BY time, nodeid';
@@ -5708,9 +5714,15 @@
     return prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
   }
 
-  function dispatchReportOpen(report) {
+  async function dispatchReportOpen(report) {
     const id = 'd' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-    try { sessionStorage.setItem('miku-dispatch-report-' + id, JSON.stringify(report)); } catch (e) { throw new Error('报表数据过大，无法打开新标签'); }
+    const data = JSON.stringify(report);
+    if (window.caches) {
+      const cache = await caches.open('miku-dispatch-reports');
+      await cache.put('/?dispatchReportId=' + id, new Response(data));
+    } else {
+      sessionStorage.setItem('miku-dispatch-report-' + id, data);
+    }
     const params = { dispatchReport: '1', dispatchReportId: id };
     if (window.parent && window.parent !== window) {
       window.parent.postMessage({ type: 'miku:new-tab', params }, '*');
@@ -5726,6 +5738,9 @@
     const dispatchRows = [];
     const connectedRows = [];
     const sqls = [];
+    const debug = $('fDispatchDebug').checked;
+    const rawDispatch = [['hour', 'nodeid', 'time', 'remote-isp', 'remote-region', 'count']];
+    const rawConnected = [[...rawDispatch[0], 'lag_duration', 'cost_time']];
     for (let i = 0; i < hours.length; i += 1) {
       const hour = hours[i];
       const dispatchSql = dispatchSQL(hour, false, granularity);
@@ -5738,11 +5753,31 @@
       ]);
       dispatchRows.push(...(dispatch.rows || []).map((row) => ({ row, columns: dispatch.columns || [] })));
       connectedRows.push(...(connected.rows || []).map((row) => ({ row, columns: connected.columns || [] })));
+      if (debug) {
+        for (const row of dispatch.rows || []) rawDispatch.push([hour, ...row.map(dispatchReportText)]);
+        for (const row of connected.rows || []) rawConnected.push([hour, ...row.map(dispatchReportText)]);
+      }
       sqls.push({ hour, dispatch: dispatchSql, connected: connectedSql });
     }
     const report = buildDispatchReport(dispatchRows, connectedRows, granularity, sqls);
-    if (hint) hint.textContent = '查询完成：' + report.tableRows.length + ' 个分组';
-    dispatchReportOpen(report);
+    if (debug) {
+      try {
+        const { dir } = await postJSON('/api/v1/dispatch/debug', {
+          raw_dispatch: rawDispatch,
+          raw_connected: rawConnected,
+          by_node: dispatchCSV(report.byNode, ['nodeid'], true),
+          by_region_isp: dispatchCSV(report.byRegionISP, ['region', 'isp']),
+          overall: dispatchCSV(report.overall, []),
+        });
+        report.debugDir = dir;
+      } catch (err) {
+        report.debugError = err.message;
+      }
+    }
+    if (hint) hint.textContent = '查询完成：' + report.tableRows.length + ' 个分组'
+      + (report.debugDir ? '，CSV 已保存到 ' + report.debugDir : '')
+      + (report.debugError ? '，Debug 保存失败：' + report.debugError : '');
+    await dispatchReportOpen(report);
     setStatus('调度成功率查询完成，已打开报表', 'ok');
   }
 
@@ -5752,8 +5787,10 @@
       const cols = entry.columns.map((x) => String(x).toLowerCase());
       const get = (name) => entry.row[cols.indexOf(name)];
       const key = [get('nodeid'), get('time'), get('remote-isp'), get('remote-region')].map((x) => String(x == null ? '' : x)).join('\u0001');
-      const old = map.get(key) || { nodeid: String(get('nodeid') || ''), time: String(get('time') || ''), isp: String(get('remote-isp') || ''), region: String(get('remote-region') || ''), count: 0 };
+      const old = map.get(key) || { nodeid: String(get('nodeid') || ''), time: String(get('time') || ''), isp: String(get('remote-isp') || ''), region: String(get('remote-region') || ''), count: 0, lagDuration: 0, costTime: 0 };
       old.count += Number(get('count') || 0);
+      old.lagDuration += Number(get('lag_duration') || 0);
+      old.costTime += Number(get('cost_time') || 0);
       map.set(key, old);
     });
     return map;
@@ -5765,12 +5802,42 @@
     const keys = new Set([...dispatch.keys(), ...connected.keys()]);
     const tableRows = [];
     keys.forEach((key) => {
-      const d = dispatch.get(key) || { nodeid: '', time: '', isp: '', region: '', count: 0 };
-      const c = connected.get(key) || { count: 0 };
-      tableRows.push({ nodeid: d.nodeid, time: d.time, isp: d.isp, region: d.region, dispatch: d.count, connected: c.count, rate: d.count ? c.count * 100 / d.count : null });
+      const dims = dispatch.get(key) || connected.get(key);
+      const redirects = dispatch.get(key)?.count || 0;
+      const connection = connected.get(key);
+      const connections = connection?.count || 0;
+      tableRows.push({ nodeid: dims.nodeid, time: dims.time, isp: dims.isp, region: dims.region, dispatch: redirects, connected: connections, rate: redirects ? connections * 100 / redirects : null, lagDuration: connection?.lagDuration || 0, costTime: connection?.costTime || 0 });
     });
     tableRows.sort((a, b) => (a.time + a.nodeid).localeCompare(b.time + b.nodeid));
-    return { granularity, sqls, tableRows };
+    return { granularity, sqls, tableRows,
+      byNode: aggregateDispatchRows(tableRows, ['nodeid']),
+      byRegionISP: aggregateDispatchRows(tableRows, ['region', 'isp']),
+      overall: aggregateDispatchRows(tableRows, []),
+    };
+  }
+
+  function aggregateDispatchRows(rows, dimensions) {
+    const groups = new Map();
+    for (const row of rows) {
+      const key = JSON.stringify([row.time, ...dimensions.map((name) => row[name])]);
+      if (!groups.has(key)) {
+        const group = { time: row.time, dispatch: 0, connected: 0, lagDuration: 0, costTime: 0 };
+        for (const name of dimensions) group[name] = row[name];
+        groups.set(key, group);
+      }
+      const group = groups.get(key);
+      for (const name of ['dispatch', 'connected', 'lagDuration', 'costTime']) group[name] += row[name];
+    }
+    return Array.from(groups.values(), (group) => ({ ...group,
+      rate: group.dispatch ? group.connected * 100 / group.dispatch : null,
+      lagRate: group.costTime ? group.lagDuration * 100 / group.costTime : null,
+    }));
+  }
+
+  function dispatchCSV(rows, dimensions, includeLag = false) {
+    const columns = [...dimensions, 'time', 'dispatch', 'connected', 'rate'];
+    if (includeLag) columns.push('lagDuration', 'costTime', 'lagRate');
+    return [columns, ...rows.map((row) => columns.map((name) => dispatchReportText(row[name])))];
   }
 
   function idleTableRef() {
@@ -7458,32 +7525,18 @@
     return dispatchReportText(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  function dispatchReportChartData(rows, keyFn) {
-    const groups = new Map();
-    rows.forEach((row) => {
-      const key = keyFn(row);
-      const old = groups.get(key) || new Map();
-      const current = old.get(row.time) || { dispatch: 0, connected: 0 };
-      current.dispatch += row.dispatch;
-      current.connected += row.connected;
-      old.set(row.time, current);
-      groups.set(key, old);
-    });
-    return Array.from(groups.entries()).map(([name, values]) => ({
-      name,
-      x: Array.from(values.keys()).sort(),
-      y: Array.from(values.keys()).sort().map((time) => {
-        const value = values.get(time);
-        return value.dispatch ? value.connected * 100 / value.dispatch : null;
-      }),
-    }));
-  }
-
-  function setupDispatchReportPage() {
+  async function setupDispatchReportPage() {
     const q = new URLSearchParams(location.search);
     const id = q.get('dispatchReportId') || '';
     let report = null;
-    try { report = JSON.parse(sessionStorage.getItem('miku-dispatch-report-' + id) || 'null'); } catch (e) { report = null; }
+    try {
+      report = JSON.parse(sessionStorage.getItem('miku-dispatch-report-' + id) || 'null');
+      if (!report && window.caches) {
+        const cache = await caches.open('miku-dispatch-reports');
+        const response = await cache.match('/?dispatchReportId=' + id);
+        if (response) report = await response.json();
+      }
+    } catch (e) { report = null; }
     const shell = document.createElement('div');
     shell.style.cssText = 'padding:18px;background:#f5f6f8;min-height:100vh;color:#333;font-family:Microsoft YaHei,Arial,sans-serif';
     document.body.appendChild(shell);
@@ -7493,13 +7546,17 @@
     }
     document.title = '调度成功率';
     const rows = report.tableRows;
-    const nodeids = Array.from(new Set(rows.map((r) => r.nodeid))).filter(Boolean).sort();
+    const nodeids = Array.from(new Set(report.byNode.map((r) => r.nodeid))).filter(Boolean).sort();
     shell.innerHTML = '<h2 style="margin:0 0 12px">调度成功率（时间粒度：' + report.granularity + ' 分钟）</h2>'
+      + (report.debugDir ? '<p>CSV 已保存到 <code>' + dispatchReportEsc(report.debugDir) + '</code></p>' : '')
+      + (report.debugError ? '<p style="color:#c62828">Debug 保存失败：' + dispatchReportEsc(report.debugError) + '</p>' : '')
+      + (!rows.length ? '<p>所选条件没有调度或建连数据。</p>' : '')
       + '<details style="background:#fff;padding:10px;margin-bottom:12px"><summary>原始 SQL 请求（' + report.sqls.length + ' 个小时）</summary>'
       + report.sqls.map((x) => '<h4>hour = ' + dispatchReportEsc(x.hour) + '，调度返点</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.dispatch) + '</pre>'
         + '<h4>hour = ' + dispatchReportEsc(x.hour) + '，实际建连</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.connected) + '</pre>').join('')
       + '</details>'
-      + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>节点折线图</b><div style="max-width:360px;margin-top:8px"><input id="dispatchNodeSearch" type="text" placeholder="输入 nodeid 搜索" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:4px"><select id="dispatchNodeSelect" size="6" style="width:100%;margin-top:6px"></select></div><div id="dispatchNodeChart" style="height:420px;margin-top:10px"></div></div>'
+      + '<div id="dispatchOverallChart" style="height:320px;background:#fff;margin-bottom:12px"></div>'
+      + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>节点折线图</b><div style="max-width:460px;margin-top:8px"><input id="dispatchNodeSearch" type="text" placeholder="输入 nodeid 搜索" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:4px"><select id="dispatchNodeSelect" aria-label="选择 node" style="width:100%;margin-top:6px"></select></div><div id="dispatchNodeChart" style="height:320px;margin-top:10px"></div><div id="dispatchNodeLagChart" style="height:320px"></div></div>'
       + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>地域 / ISP 折线图</b><div id="dispatchRegionCharts"></div></div>'
       + '<div style="background:#fff;padding:10px"><b>明细表</b><div style="overflow:auto;max-height:520px"><table style="border-collapse:collapse;width:100%;font-size:12px"><thead><tr>'
       + '<th>nodeid</th><th>time</th><th>remoteIsp</th><th>remoteRegion</th><th>调度返点次数</th><th>实际建连次数</th><th>成功率(%)</th></tr></thead><tbody>'
@@ -7508,36 +7565,62 @@
     const nodeSelect = $('dispatchNodeSelect');
     const nodeSearch = $('dispatchNodeSearch');
     const fillNodes = () => {
+      const selected = nodeSelect.value;
       const keyword = (nodeSearch.value || '').toLowerCase();
       nodeSelect.innerHTML = nodeids.filter((n) => n.toLowerCase().indexOf(keyword) >= 0).map((n) => '<option>' + dispatchReportEsc(n) + '</option>').join('');
-      if (nodeSelect.options.length) nodeSelect.selectedIndex = 0;
+      if (Array.from(nodeSelect.options).some((option) => option.value === selected)) nodeSelect.value = selected;
       renderNode();
     };
-    const initLine = (dom, series, title) => {
-      if (!series.length || !window.echarts) return;
-      const chart = window.echarts.init(dom);
-      chart.setOption({ title: { text: title, left: 'center', textStyle: { fontSize: 13 } }, tooltip: { trigger: 'axis' }, legend: { type: 'scroll', bottom: 0 }, xAxis: { type: 'category', data: series[0].x }, yAxis: { type: 'value', name: '%' }, series: series.map((s) => ({ name: s.name, type: 'line', showSymbol: s.x.length < 60, data: s.y })), dataZoom: [{ type: 'inside' }, { type: 'slider', bottom: 24 }] });
-      window.addEventListener('resize', () => chart.resize());
+    const times = report.overall.map((row) => row.time);
+    const initLine = (dom, values, title, metric = 'rate') => {
+      const existing = window.echarts.getInstanceByDom(dom);
+      if (!values.some((row) => row[metric] != null)) {
+        if (existing) existing.dispose();
+        dom.textContent = title + '：无可绘制的数据';
+        return;
+      }
+      if (!existing) dom.textContent = '';
+      const chart = existing || window.echarts.init(dom);
+      const byTime = new Map(values.map((row) => [row.time, row[metric]]));
+      chart.setOption({ title: { text: title, left: 'center', textStyle: { fontSize: 13 } }, tooltip: { trigger: 'axis' }, xAxis: { type: 'category', data: times }, yAxis: { type: 'value', name: '%' }, series: [{ type: 'line', showSymbol: times.length < 60, data: times.map((time) => byTime.get(time) ?? null) }], dataZoom: [{ type: 'inside' }, { type: 'slider', bottom: 8 }] });
     };
     const renderNode = () => {
       const node = nodeSelect.value;
-      const box = $('dispatchNodeChart');
-      box.innerHTML = '';
-      const series = dispatchReportChartData(rows.filter((r) => r.nodeid === node), () => node);
-      const dom = document.createElement('div'); dom.style.height = '400px'; box.appendChild(dom);
-      if (window.echarts) initLine(dom, series, node || '请选择 nodeid');
+      const values = report.byNode.filter((row) => row.nodeid === node);
+      initLine($('dispatchNodeChart'), values, '节点调度成功率');
+      initLine($('dispatchNodeLagChart'), values, '节点卡顿率', 'lagRate');
     };
-    nodeSearch.addEventListener('input', fillNodes);
-    nodeSelect.addEventListener('change', renderNode);
-    const regionGroups = dispatchReportChartData(rows, (r) => (r.region || '-') + ' / ' + (r.isp || '-'));
-    const regionBox = $('dispatchRegionCharts');
-    regionGroups.forEach((series) => {
-      const dom = document.createElement('div'); dom.style.cssText = 'height:300px;border-top:1px solid #eee;margin-top:8px'; regionBox.appendChild(dom);
-      if (window.echarts) initLine(dom, [series], series.name);
-    });
-    const ready = () => { fillNodes(); };
+    const ready = () => {
+      initLine($('dispatchOverallChart'), report.overall, '总体调度成功率');
+      nodeSearch.addEventListener('input', fillNodes);
+      nodeSelect.addEventListener('change', renderNode);
+      fillNodes();
+      const regions = new Map();
+      for (const row of report.byRegionISP) {
+        const key = JSON.stringify([row.region, row.isp]);
+        if (!regions.has(key)) regions.set(key, []);
+        regions.get(key).push(row);
+      }
+      const regionBox = $('dispatchRegionCharts');
+      const regionSelect = document.createElement('select');
+      regionSelect.setAttribute('aria-label', '选择省份及 ISP');
+      for (const [key, [row]] of regions) regionSelect.add(new Option((row.region || '-') + ' / ' + (row.isp || '-'), key));
+      const regionChart = document.createElement('div');
+      regionChart.style.height = '320px';
+      regionBox.append(regionSelect, regionChart);
+      const renderRegion = () => initLine(regionChart, regions.get(regionSelect.value) || [], '地域 / ISP 调度成功率');
+      regionSelect.addEventListener('change', renderRegion);
+      renderRegion();
+      window.addEventListener('resize', () => {
+        for (const dom of [$('dispatchOverallChart'), $('dispatchNodeChart'), $('dispatchNodeLagChart'), regionChart]) {
+          window.echarts.getInstanceByDom(dom)?.resize();
+        }
+      });
+    };
     if (window.echarts) ready();
-    else loadScript('https://echarts.apache.org/en/js/vendors/echarts/dist/echarts.min.js').then(ready).catch(() => { shell.insertAdjacentHTML('afterbegin', '<div style="color:#c62828">echarts 加载失败，折线图不可用，但明细表和 SQL 仍可查看。</div>'); });
+    else loadScript('https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js')
+      .catch(() => loadScript('https://echarts.apache.org/en/js/vendors/echarts/dist/echarts.min.js'))
+      .then(ready).catch((err) => { shell.insertAdjacentHTML('afterbegin', '<div style="color:#c62828">折线图初始化失败：' + dispatchReportEsc(err.message) + '</div>'); });
   }
 
   function setupChartPage() {

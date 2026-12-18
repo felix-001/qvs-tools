@@ -3,6 +3,7 @@ package miku
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -118,12 +119,67 @@ func (s *SQLServer) StartServer() {
 	mux.HandleFunc("/api/v1/columns", s.columnsHandler)
 	mux.HandleFunc("/api/v1/query", s.queryHandler)
 	mux.HandleFunc("/api/v1/query/cancel", s.cancelQueryHandler)
+	mux.HandleFunc("/api/v1/dispatch/debug", s.dispatchDebugHandler)
 	mux.HandleFunc("/api/v1/presets", s.presetsHandler)
 	mux.HandleFunc("/api/v1/presets/", s.presetsHandler)
 
 	fmt.Println("SQL 查询页面启动成功！")
 	fmt.Printf("请访问: http://localhost:%d\n", s.port)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", s.port), mux))
+}
+
+func (s *SQLServer) dispatchDebugHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		RawDispatch  [][]string `json:"raw_dispatch"`
+		RawConnected [][]string `json:"raw_connected"`
+		ByNode       [][]string `json:"by_node"`
+		ByRegionISP  [][]string `json:"by_region_isp"`
+		Overall      [][]string `json:"overall"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20))
+	if err := decoder.Decode(&req); err != nil {
+		writeJSONError(w, fmt.Errorf("解析调度 Debug 数据失败: %w", err))
+		return
+	}
+	files := map[string][][]string{
+		"raw_dispatch.csv": req.RawDispatch, "raw_connected.csv": req.RawConnected,
+		"by_node.csv": req.ByNode, "by_region_isp.csv": req.ByRegionISP, "overall.csv": req.Overall,
+	}
+	for name, records := range files {
+		if len(records) == 0 {
+			writeJSONError(w, fmt.Errorf("缺少 %s 的 CSV 表头", name))
+			return
+		}
+	}
+	const root = "/tmp/mikutool"
+	if err := os.MkdirAll(root, 0700); err != nil {
+		writeJSONError(w, err)
+		return
+	}
+	dir, err := os.MkdirTemp(root, "dispatch-"+time.Now().Format("20060102-150405")+"-")
+	if err != nil {
+		writeJSONError(w, err)
+		return
+	}
+	for name, records := range files {
+		file, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			err = csv.NewWriter(file).WriteAll(records)
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			writeJSONError(w, fmt.Errorf("保存 %s 失败: %w", name, err))
+			return
+		}
+	}
+	writeJSON(w, map[string]string{"dir": dir})
 }
 
 func (s *SQLServer) homeHandler(w http.ResponseWriter, r *http.Request) {
