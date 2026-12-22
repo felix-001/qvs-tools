@@ -162,6 +162,9 @@ func QnHttpReq(method, addr, body, ak, sk string, headerMap map[string]string, d
 		return "", err
 	}
 	host := u.Host
+	if override := headerMap["Host"]; override != "" {
+		host = override
+	}
 	u.Host = ""
 	u.Scheme = ""
 	headers := headerMap
@@ -253,11 +256,19 @@ func Http(conf *config.Config) (string, error) {
 		case "qvs":
 			domain = "qiniuapi.com"
 		}
-		if conf.Bucket == "" {
+		if conf.Bucket == "" && conf.Path != "ipversion" {
 			log.Println("need -bucket <bucket>")
 			return "", fmt.Errorf("missing bucket")
 		}
 		switch conf.Path {
+		case "ipversion":
+			if conf.Addr == "" || conf.Domain == "" || conf.HeaderMap["Host"] == "" || conf.Body == "" {
+				err := errors.New("ipversion needs -addr <lived URL> -domain <play domain> -header 'Host: <bucket>.mls.<region>.sufybkt.com' -body <JSON>")
+				log.Println(err)
+				return "", err
+			}
+			method = http.MethodPatch
+			conf.Addr = strings.TrimRight(conf.Addr, "/") + "/?domainConfig&name=" + url.QueryEscape(conf.Domain) + "&fields=redirectFamilyRules"
 		case "domain":
 			if conf.Domain == "" {
 				log.Println("need -domain <domain>")

@@ -26,13 +26,14 @@ func (m *CommandManager) CmdHttp() *Command {
 			"\n" +
 			"请求参数:\n" +
 			"  -method <method>               HTTP 方法，默认 GET；若传了 -body 且未指定 -method，则默认 POST\n" +
-			"  -addr <url>                    请求地址(与 -path 二选一，传 -path 时会忽略 -addr)\n" +
+			"  -addr <url>                    请求地址(ipversion 使用 lived 基地址，其他快捷路径忽略 -addr)\n" +
 			"  -body <body>                   请求体(JSON 字符串)，非空时会自动添加 content-type: application/json\n" +
 			"  -header <key: value>           自定义请求头，可多次指定\n" +
 			"  -detail                        输出详细日志(含请求/响应头、ak/sk 等)\n" +
 			"\n" +
 			"快捷路径(-path 模式，自动拼接 URL，需配合 -user 选择后端域名):\n" +
 			"  -path domain                   查询域名配置，需 -bucket -domain\n" +
+			"  -path ipversion                PATCH 播放域名的 redirectFamilyRules，需 -addr -domain -header Host -body\n" +
 			"  -path bucket                   查询 bucket 配置，需 -bucket\n" +
 			"  -path roominfo                 查询房间信息，需 -bucket -id(roomid)\n" +
 			"  -path listroom                 列出房间，需 -bucket，可选 -offset -limit\n" +
@@ -56,6 +57,7 @@ func (m *CommandManager) CmdHttp() *Command {
 			"  miku http -ak xxx -sk xxx -method POST -addr http://miku-lived.dooquuequezi.com/api/v1/centerauth \\\n" +
 			"    -body '{\"bucket\": \"test-bucket\"}' -header 'content-type:application/json' -detail\n" +
 			"  miku http -user mikutest -path domain -bucket mybucket -domain test.example.com\n" +
+			`  miku http -user mikutest -path ipversion -addr 'https://<lived域名>' -domain play.example.com -header 'Host: mybucket.mls.cn-east-1.sufybkt.com' -body '{"redirectFamilyRules":[{"regionIsp":"广东电信","family":"ipv4","ratio":100}]}'` + "\n" +
 			"  miku http -user qa -body '{\"source_path_query_sched\": \"v2\"}' -bucket liyqtest -detail -method PATCH" +
 			"  miku http -user qa -path listroom -bucket mybucket -offset 0 -limit 20",
 		Handler: handler,
