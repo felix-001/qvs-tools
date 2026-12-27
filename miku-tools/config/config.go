@@ -231,7 +231,8 @@ type Config struct {
 	ChartConfigs          []ChartConf           `json:"chart_configs" yaml:"chart_configs"`
 	Path                  string                `json:"path" yaml:"path"`
 	PathParams            string                `json:"path_params" yaml:"path_params"`
-	SQLPresetDir          string                `json:"sql_preset_dir" yaml:"sql_preset_dir"` // SQL 页面用户自定义预设目录，默认 ~/.mikutools
+	SQLPresetDir          string                `json:"sql_preset_dir" yaml:"sql_preset_dir"`         // SQL 页面用户自定义预设目录，默认 ~/.mikutools
+	SQLPrometheusURL      string                `json:"sql_prometheus_url" yaml:"sql_prometheus_url"` // 调度计数数据源，默认使用诺云 Grafana 的 303_pili_vm
 	Archive               string                `json:"archive" yaml:"archive"`
 	GitHubConf            GitHubConf            `json:"githubConf" yaml:"githubConf"`
 	WsExec                WsExecConf            `json:"ws_exec" yaml:"ws_exec"`

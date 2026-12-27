@@ -120,6 +120,7 @@ func (s *SQLServer) StartServer() {
 	mux.HandleFunc("/api/v1/query", s.queryHandler)
 	mux.HandleFunc("/api/v1/query/cancel", s.cancelQueryHandler)
 	mux.HandleFunc("/api/v1/dispatch/debug", s.dispatchDebugHandler)
+	mux.HandleFunc("/api/v1/dispatch/counts", s.dispatchCountsHandler)
 	mux.HandleFunc("/api/v1/presets", s.presetsHandler)
 	mux.HandleFunc("/api/v1/presets/", s.presetsHandler)
 
