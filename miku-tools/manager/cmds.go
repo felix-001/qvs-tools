@@ -470,6 +470,7 @@ func (m *CommandManager) CmdDns() *Command {
   -del              默认 false；立即删除 -domain 下 -id 指定的单条记录，无二次确认
   -id <record_id>   删除时必填，DNSPod 的十进制无符号整数 RecordId，不是主机名或 IP
   -filter           默认 false；关联本地 DNS CSV 与 allnodes 节点 IP，详见下文
+  -local            默认 false；仅与 -filter 搭配使用，跳过 DNSPod 客户端初始化，仍会加载节点信息
   -f <csv_file>     -filter 模式输入 CSV（必填）
   -output <csv_file> -filter 模式匹配结果 CSV；不传时输出到输入文件所在目录
 
@@ -535,7 +536,7 @@ func (m *CommandManager) CmdDns() *Command {
   miku dns -domain example.com -enable
   miku dns -domain example.com -host play -enable -line "默认" > enabled_records.json
   miku dns -domain example.com -del -id 123456789
-  miku dns -filter -local`,
+  miku dns -filter -local -f /tmp/dns_records_example.com.csv`,
 		Handler:      handler,
 		NeedDnsPod:   true,
 		NeedNodeInfo: true,
