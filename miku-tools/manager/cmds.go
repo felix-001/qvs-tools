@@ -454,10 +454,84 @@ func (m *CommandManager) CmdDns() *Command {
 		m.miku.Dns()
 	}
 	cmd := &Command{
-		Desc: "dump dns记录列表, -doman <domain> -host <host, 可选> -del <是否删除, default: false> -id <record id> \n\texample: " +
-			"-domain \"mikudns.com\"  -host \"qn-kuai-flv-yq.njyqkj0ksyz.com.subscribe\"\n" +
-			"\t如果不指定-host则是获取所有记录\n" +
-			"\t-filter 过滤本地 dns csv：匹配 allnodes IP，输出带 nodeid/machineid 的新 csv",
+		Desc: `查询/导出 DNSPod 解析记录、筛选已启用记录、删除单条记录，或关联本地 CSV 与节点信息。
+
+用法:
+  miku dns [参数]
+  miku -cmd dns [参数]
+  miku dns -h                         查看本命令说明
+
+参数:
+  -domain <domain>   DNSPod 托管的主域名，如 example.com；查询、导出、删除时必填
+  -host <host>       可选，传给 DNSPod 的子域名（主机记录），不是 URL
+                    如 play 对应 play.example.com，多级主机记录可填 a.b；不指定则查询整个域名
+  -enable           默认 false；仅输出 Status=ENABLE 的记录，不会启用或修改 DNS 记录
+  -line <line>      仅在 -enable 模式生效，按线路名称精确匹配，如 "默认"；留空表示不限线路
+  -del              默认 false；立即删除 -domain 下 -id 指定的单条记录，无二次确认
+  -id <record_id>   删除时必填，DNSPod 的十进制无符号整数 RecordId，不是主机名或 IP
+  -filter           默认 false；关联固定路径的本地 DNS CSV 与 allnodes 节点 IP，详见下文
+
+模式与输出（优先级: -filter > -del > -enable > 默认导出）:
+  1. 默认导出（不指定 -filter/-del/-enable）
+     查询指定域名/主机记录，包含启用和暂停的记录，不按 -line 过滤。
+     同时写入以下文件，实际路径和累计条数见日志，不会把记录 JSON 打印到标准输出:
+       /tmp/dns_records_<domain>_<YYYYMMDD_HHMMSS>.csv
+       /tmp/dns_records_<domain>_<YYYYMMDD_HHMMSS>.json
+     CSV 带表头，字段顺序如下，空指针字段写为空单元格:
+       RecordId,Value,Status,UpdatedOn,Name,Line,LineId,Type,Weight,MonitorStatus,Remark,TTL,MX,DefaultNS
+     JSON 为 DNSPod 响应对象（含 RecordList、RecordCountInfo 等），不是纯记录数组；
+     分页时仅合并 RecordList，其他元信息保留首页返回值。
+
+  2. -enable: 仅查看已启用记录
+     拉取记录后在本地筛选 Status=ENABLE，再按可选的 -line 筛选。
+     将格式化 JSON 记录数组打印到标准输出，不生成上述 CSV/JSON 文件。
+     此参数只控制查询结果，不调用启用、暂停或修改记录接口。
+
+  3. -del: 删除单条记录
+     仅使用 -domain 和 -id 调用删除接口，打印接口返回结果，不先查询或导出备份。
+     -host、-line、-enable 不构成删除保护条件；请先查询并核对 RecordId。
+
+  4. -filter: 本地 CSV 关联节点
+     不查询或删除 DNS 记录，也不使用 -domain/-host/-enable/-line/-id。
+     当前输入路径写死在代码中，-f 和 -output 不生效:
+       /Users/liyuanquan/workspace/tmp/dns_records_cloudvdn.com_20261112_120902.csv
+     输入应为带表头的 DNS 导出 CSV，首列 RecordId、第二列 Value。
+     按第二列 Value 与节点 Ips 中的 IP 字符串精确匹配（去除首尾空白），仅保留匹配行，
+     末尾追加 NodeId、MachineId；不解析 CNAME，不按状态或线路过滤。
+     同一 IP 对应多个节点时只保留首次遍历到的节点，选择不保证固定。
+     输出到同一目录，目录须已存在:
+       dns_records_cloudvdn.com_20261112_120902_matched_<YYYYMMDD_HHMMSS>.csv
+     日志包含扫描条数、匹配条数及输出路径；该模式只写本地 CSV，不修改 DNS。
+
+分页与失败处理:
+  查询每页最多 3000 条，根据首页 TotalCount 串行拉取后续页。
+  首页失败直接结束；后续每页最多尝试 3 次，重试前依次等待 1 秒、2 秒。
+  DNSPod HTTP 客户端超时设为 180 秒，大域名全量导出可能耗时较长。
+  默认导出每成功获取一页就追加并刷新 CSV，同时用累计结果覆盖 JSON。
+  中途失败会停止，已写文件仅为部分结果；没有自动断点续传，重新执行会重新拉取。
+  -enable 模式在全部分页结束后才输出，分页失败不会输出部分记录数组。
+  首页无记录时只记日志，不生成文件；请结合错误日志及实际获取条数判断是否完整，
+  不要仅凭文件存在或进程退出码判断成功。分页查询不是快照，期间记录变更可能影响结果。
+
+运行依赖与限制:
+  命令启动会先初始化 DNSPod 客户端并加载节点信息，查询/删除模式也会加载节点。
+  需配置 DNSPod 凭据；常规配置从 /usr/local/etc/mikutool.yaml 加载，
+  DNSPod 凭据文件由 YAML 的 dnspodconffile（DnsPodConfFile 字段）指定，
+  默认 /usr/local/etc/dnspod.json；主配置不存在时尝试 /tmp/mikutool.yaml，
+  此回退配置需直接包含 dnspod 配置，不会另读 DNSPod 凭据文件。
+  节点优先读取 /tmp/allnodes.json，无缓存时默认访问 lived 运行时节点接口；
+  可用 -addr <url> 指定节点接口（不是 DNSPod 地址）。
+  -filter 虽然不调用 DNSPod，非 -local 模式仍会初始化客户端、检查凭据。
+  -local 跳过 DNSPod 初始化，仅适合 -filter，不可用于查询、导出或删除。
+  -from-redis 需要可用的 Redis 客户端；当前 dns 命令未声明初始化 Redis，请勿直接使用。
+
+示例:
+  miku dns -domain example.com
+  miku dns -domain example.com -host a.b
+  miku dns -domain example.com -enable
+  miku dns -domain example.com -host play -enable -line "默认" > enabled_records.json
+  miku dns -domain example.com -del -id 123456789
+  miku dns -filter -local`,
 		Handler:      handler,
 		NeedDnsPod:   true,
 		NeedNodeInfo: true,
