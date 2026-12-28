@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,7 @@ func (m *NodeMgr) FilterDnsRecords() {
 		output = filepath.Join(filepath.Dir(input),
 			fmt.Sprintf("%s_matched_%s.csv", strings.TrimSuffix(filepath.Base(input), filepath.Ext(input)), time.Now().Format("20060102_150405")))
 	}
+	unmatchedOutput := strings.TrimSuffix(output, filepath.Ext(output)) + "_unmatched.csv"
 
 	ipToNode := make(map[string]*commonModel.RtNode)
 	for _, node := range m.allNodesMap {
@@ -145,6 +147,29 @@ func (m *NodeMgr) FilterDnsRecords() {
 	}
 	defer inFile.Close()
 
+	inputInfo, err := inFile.Stat()
+	if err != nil {
+		log.Println("filter dns stat input csv err:", err)
+		return
+	}
+	var outputInfo os.FileInfo
+	for _, path := range []string{output, unmatchedOutput} {
+		info, err := os.Stat(path)
+		if err == nil && os.SameFile(inputInfo, info) {
+			log.Printf("filter dns output would overwrite input csv: %s", path)
+			return
+		}
+		if err != nil && !os.IsNotExist(err) {
+			log.Println("filter dns stat output csv err:", err)
+			return
+		}
+		if info != nil && outputInfo != nil && os.SameFile(outputInfo, info) {
+			log.Println("filter dns matched and unmatched outputs refer to the same file")
+			return
+		}
+		outputInfo = info
+	}
+
 	outFile, err := os.Create(output)
 	if err != nil {
 		log.Println("filter dns create output csv err:", err)
@@ -152,13 +177,23 @@ func (m *NodeMgr) FilterDnsRecords() {
 	}
 	defer outFile.Close()
 
+	unmatchedFile, err := os.Create(unmatchedOutput)
+	if err != nil {
+		log.Println("filter dns create unmatched output csv err:", err)
+		return
+	}
+	defer unmatchedFile.Close()
+
 	reader := csv.NewReader(inFile)
 	reader.FieldsPerRecord = -1
 	writer := csv.NewWriter(outFile)
 	defer writer.Flush()
+	unmatchedWriter := csv.NewWriter(unmatchedFile)
+	defer unmatchedWriter.Flush()
 
 	scanned := 0
 	matched := 0
+	unmatched := 0
 	first := true
 	for {
 		row, err := reader.Read()
@@ -171,9 +206,12 @@ func (m *NodeMgr) FilterDnsRecords() {
 		}
 		if first {
 			first = false
-			header := append(append([]string{}, row...), "NodeId", "MachineId")
-			if err := writer.Write(header); err != nil {
+			if err := writer.Write(append(append([]string{}, row...), "NodeId", "MachineId")); err != nil {
 				log.Println("filter dns write header err:", err)
+				return
+			}
+			if err := unmatchedWriter.Write(row); err != nil {
+				log.Println("filter dns write unmatched header err:", err)
 				return
 			}
 			if len(row) > 0 && row[0] == "RecordId" {
@@ -185,11 +223,16 @@ func (m *NodeMgr) FilterDnsRecords() {
 		}
 		scanned++
 		ip := strings.TrimSpace(row[1])
-		if ip == "" {
-			continue
-		}
 		node, ok := ipToNode[ip]
 		if !ok {
+			if net.ParseIP(ip) == nil {
+				continue
+			}
+			if err := unmatchedWriter.Write(row); err != nil {
+				log.Println("filter dns write unmatched row err:", err)
+				return
+			}
+			unmatched++
 			continue
 		}
 		out := append(append([]string{}, row...), node.Id, node.MachineId)
@@ -204,5 +247,10 @@ func (m *NodeMgr) FilterDnsRecords() {
 		log.Println("filter dns flush err:", err)
 		return
 	}
-	log.Printf("filter dns done scanned=%d matched=%d output=%s", scanned, matched, output)
+	unmatchedWriter.Flush()
+	if err := unmatchedWriter.Error(); err != nil {
+		log.Println("filter dns unmatched flush err:", err)
+		return
+	}
+	log.Printf("filter dns done scanned=%d matched=%d unmatched=%d output=%s unmatched_output=%s", scanned, matched, unmatched, output, unmatchedOutput)
 }

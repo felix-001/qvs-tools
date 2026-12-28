@@ -471,7 +471,7 @@ func (m *CommandManager) CmdDns() *Command {
   -id <record_id>   删除时必填，DNSPod 的十进制无符号整数 RecordId，不是主机名或 IP
   -filter           默认 false；关联本地 DNS CSV 与 allnodes 节点 IP，详见下文
   -f <csv_file>     -filter 模式输入 CSV（必填）
-  -output <csv_file> -filter 模式输出 CSV；不传时输出到输入文件所在目录
+  -output <csv_file> -filter 模式匹配结果 CSV；不传时输出到输入文件所在目录
 
 模式与输出（优先级: -filter > -del > -enable > 默认导出）:
   1. 默认导出（不指定 -filter/-del/-enable）
@@ -498,12 +498,14 @@ func (m *CommandManager) CmdDns() *Command {
      -f 指定输入 CSV，-output 指定输出 CSV；不传 -output 时，
      在输入文件所在目录生成带时间戳的 matched 文件。
      输入应为带表头的 DNS 导出 CSV，首列 RecordId、第二列 Value。
-     按第二列 Value 与节点 Ips 中的 IP 字符串精确匹配（去除首尾空白），仅保留匹配行，
+     按第二列 Value 与节点 Ips 中的 IP 字符串精确匹配（去除首尾空白），匹配文件仅保留匹配行，
      末尾追加 NodeId、MachineId；不解析 CNAME，不按状态或线路过滤。
      同一 IP 对应多个节点时只保留首次遍历到的节点，选择不保证固定。
      默认输出到输入文件同一目录，目录须已存在；也可通过 -output 指定完整路径:
        dns_records_cloudvdn.com_20261112_120902_matched_<YYYYMMDD_HHMMSS>.csv
-     日志包含扫描条数、匹配条数及输出路径；该模式只写本地 CSV，不修改 DNS。
+     同目录另生成 <匹配文件名去掉扩展名>_unmatched.csv，保留原始表头和记录列。
+     仅收录 Value 为有效 IPv4/IPv6、但未匹配任何节点的记录；不包含 CNAME 等非 IP 值。
+     日志包含扫描、匹配、未匹配条数及两个输出路径；该模式只写本地 CSV，不修改 DNS。
 
 分页与失败处理:
   查询每页最多 3000 条，根据首页 TotalCount 串行拉取后续页。
