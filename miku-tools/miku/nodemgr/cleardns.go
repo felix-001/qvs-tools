@@ -108,12 +108,18 @@ func (m *NodeMgr) ClearDns() {
 	log.Printf("cleardns done scanned=%d matched=%d output=%s", scanned, matched, output)
 }
 
-const defaultFilterDnsCSV = "/Users/liyuanquan/workspace/tmp/dns_records_cloudvdn.com_20261112_120902.csv"
-
 func (m *NodeMgr) FilterDnsRecords() {
-	input := defaultFilterDnsCSV
-	output := filepath.Join("/Users/liyuanquan/workspace/tmp",
-		fmt.Sprintf("dns_records_cloudvdn.com_20261112_120902_matched_%s.csv", time.Now().Format("20060102_150405")))
+	if m.conf == nil || m.conf.F == "" {
+		log.Println("filter dns input csv is required: use -f <csv_file>")
+		return
+	}
+	input := m.conf.F
+
+	output := m.conf.Output
+	if output == "" {
+		output = filepath.Join(filepath.Dir(input),
+			fmt.Sprintf("%s_matched_%s.csv", strings.TrimSuffix(filepath.Base(input), filepath.Ext(input)), time.Now().Format("20060102_150405")))
+	}
 
 	ipToNode := make(map[string]*commonModel.RtNode)
 	for _, node := range m.allNodesMap {

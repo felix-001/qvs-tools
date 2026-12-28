@@ -469,7 +469,9 @@ func (m *CommandManager) CmdDns() *Command {
   -line <line>      仅在 -enable 模式生效，按线路名称精确匹配，如 "默认"；留空表示不限线路
   -del              默认 false；立即删除 -domain 下 -id 指定的单条记录，无二次确认
   -id <record_id>   删除时必填，DNSPod 的十进制无符号整数 RecordId，不是主机名或 IP
-  -filter           默认 false；关联固定路径的本地 DNS CSV 与 allnodes 节点 IP，详见下文
+  -filter           默认 false；关联本地 DNS CSV 与 allnodes 节点 IP，详见下文
+  -f <csv_file>     -filter 模式输入 CSV（必填）
+  -output <csv_file> -filter 模式输出 CSV；不传时输出到输入文件所在目录
 
 模式与输出（优先级: -filter > -del > -enable > 默认导出）:
   1. 默认导出（不指定 -filter/-del/-enable）
@@ -493,13 +495,13 @@ func (m *CommandManager) CmdDns() *Command {
 
   4. -filter: 本地 CSV 关联节点
      不查询或删除 DNS 记录，也不使用 -domain/-host/-enable/-line/-id。
-     当前输入路径写死在代码中，-f 和 -output 不生效:
-       /Users/liyuanquan/workspace/tmp/dns_records_cloudvdn.com_20261112_120902.csv
+     -f 指定输入 CSV，-output 指定输出 CSV；不传 -output 时，
+     在输入文件所在目录生成带时间戳的 matched 文件。
      输入应为带表头的 DNS 导出 CSV，首列 RecordId、第二列 Value。
      按第二列 Value 与节点 Ips 中的 IP 字符串精确匹配（去除首尾空白），仅保留匹配行，
      末尾追加 NodeId、MachineId；不解析 CNAME，不按状态或线路过滤。
      同一 IP 对应多个节点时只保留首次遍历到的节点，选择不保证固定。
-     输出到同一目录，目录须已存在:
+     默认输出到输入文件同一目录，目录须已存在；也可通过 -output 指定完整路径:
        dns_records_cloudvdn.com_20261112_120902_matched_<YYYYMMDD_HHMMSS>.csv
      日志包含扫描条数、匹配条数及输出路径；该模式只写本地 CSV，不修改 DNS。
 
