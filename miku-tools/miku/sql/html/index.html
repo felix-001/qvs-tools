@@ -1101,6 +1101,7 @@
           </div>
         </div>
         <div id="dispatchRateOpts" style="display:none">
+          <div class="status">调度次数取自诺云 Grafana 同源指标，建连次数由 SQL 去重统计；按所选 day / hour 和 bucket 查询。</div>
           <div class="row">
             <div>
               <label class="fl">时间粒度（分钟）</label>
@@ -5658,7 +5659,8 @@
     if (!start || !/^\d{1,2}$/.test(start) || Number(start) > 23) return '已拒绝执行：勾选「调度成功率」时，起始 hour 必须填写 00-23。';
     if (mode === 'range' && (!end || !/^\d{1,2}$/.test(end) || Number(end) > 23)) return '已拒绝执行：勾选「调度成功率」时，结束 hour 必须填写 00-23。';
     if (mode === 'range' && Number(end) < Number(start)) return '已拒绝执行：调度成功率的结束 hour 不能早于起始 hour。';
-    if (!Number.isFinite(granularity) || granularity < 1 || granularity > 1440) return '已拒绝执行：时间粒度必须是 1-1440 分钟。';
+    if (!/^\d{8}$/.test(($('fDay').value || '').trim())) return '已拒绝执行：调度成功率的 day 必须填写 YYYYMMDD。';
+    if (!Number.isInteger(Number($('fDispatchGranularity').value)) || granularity < 1 || granularity > 1440) return '已拒绝执行：时间粒度必须是 1-1440 的整数分钟。';
     return '';
   }
 
@@ -5691,20 +5693,23 @@
     return 'appname ' + op + ' ' + sqlStr(values[0]);
   }
 
-  function dispatchSQL(hour, connected, granularity) {
+  function dispatchSQL(hours, granularity) {
     const seconds = granularity * 60;
-    const bucket = "date_format(from_unixtime(floor((CAST(ts AS double) / 1000000000 + 28800) / "
-      + seconds + ') * ' + seconds + " - 28800, 'Asia/Shanghai'), '%Y-%m-%d %H:%i')";
     const remoteIsp = "ipresolve(COALESCE(REGEXP_EXTRACT(remoteaddr, '^(?:\\[)?([0-9a-fA-F:.]+)(?:\\])?:\\d*$', 1), remoteaddr), 'isp')";
     const remoteRegion = "ipresolve(COALESCE(REGEXP_EXTRACT(remoteaddr, '^(?:\\[)?([0-9a-fA-F:.]+)(?:\\])?:\\d*$', 1), remoteaddr), 'region')";
-    const select = connected ? 'COUNT(DISTINCT requestid)' : 'COUNT(*)';
-    const conds = ['day = ' + sqlStr($('fDay').value.trim()), 'hour = ' + sqlStr(hour), "type = 'player'", "protocol = 'flv'"];
-    conds.push('httpresponsecode ' + (connected ? '!= 302' : '= 302'));
+    const day = $('fDay').value.trim();
+    const midnight = Date.parse(day.slice(0, 4) + '-' + day.slice(4, 6) + '-' + day.slice(6, 8) + 'T00:00:00+08:00');
+    const bucket = 'date_format(from_unixtime((ts / 1000000000 - ' + (midnight / 1000) + ') / '
+      + seconds + ' * ' + seconds + ' + ' + (midnight / 1000) + ", 'Asia/Shanghai'), '%Y-%m-%d %H:%i')";
+    const start = midnight + Number(hours[0]) * 3600000;
+    const end = midnight + (Number(hours[hours.length - 1]) + 1) * 3600000;
+    const conds = ['day = ' + sqlStr(day), 'hour IN (' + hours.map(sqlStr).join(', ') + ')', "type = 'player'", "protocol = 'flv'",
+      'httpresponsecode NOT IN (302, 307)', 'ts >= ' + nsFromMs(start), 'ts < ' + nsFromMs(end)];
     const appCond = dispatchAppCond();
     if (appCond) conds.push(appCond);
     return 'SELECT nodeid, ' + bucket + ' AS time, ' + remoteIsp + ' AS "remote-isp", '
-      + remoteRegion + ' AS "remote-region", ' + select + ' AS count'
-      + (connected ? ', SUM(lagduration) AS lag_duration, SUM(costtime) AS cost_time' : '') + '\n'
+      + remoteRegion + ' AS "remote-region", COUNT(DISTINCT requestid) AS count'
+      + ', SUM(lagduration) AS lag_duration, SUM(costtime) AS cost_time\n'
       + 'FROM ' + dispatchTableRef() + '\nWHERE ' + conds.join('\n  AND ') + '\n'
       + 'GROUP BY nodeid, ' + bucket + ', ' + remoteIsp + ', ' + remoteRegion + '\n'
       + 'ORDER BY time, nodeid';
@@ -5735,33 +5740,31 @@
     const hint = $('dispatchRateHint');
     const granularity = parseInt($('fDispatchGranularity').value, 10);
     const hours = dispatchHourList();
-    const dispatchRows = [];
-    const connectedRows = [];
-    const sqls = [];
     const debug = $('fDispatchDebug').checked;
-    const rawDispatch = [['hour', 'nodeid', 'time', 'remote-isp', 'remote-region', 'count']];
-    const rawConnected = [[...rawDispatch[0], 'lag_duration', 'cost_time']];
-    for (let i = 0; i < hours.length; i += 1) {
-      const hour = hours[i];
-      const dispatchSql = dispatchSQL(hour, false, granularity);
-      const connectedSql = dispatchSQL(hour, true, granularity);
-      if (hint) hint.textContent = '查询中 ' + (i + 1) + '/' + hours.length + ' 小时';
-      const common = { cluster: opts.cluster, catalog: $('catalog').value.trim(), schema: $('schema').value.trim() };
-      const [dispatch, connected] = await Promise.all([
-        postJSON('/api/v1/query', { ...common, sql: dispatchSql, request_id: dispatchRequestId('dispatch') }),
-        postJSON('/api/v1/query', { ...common, sql: connectedSql, request_id: dispatchRequestId('connect') }),
-      ]);
-      dispatchRows.push(...(dispatch.rows || []).map((row) => ({ row, columns: dispatch.columns || [] })));
-      connectedRows.push(...(connected.rows || []).map((row) => ({ row, columns: connected.columns || [] })));
-      if (debug) {
-        for (const row of dispatch.rows || []) rawDispatch.push([hour, ...row.map(dispatchReportText)]);
-        for (const row of connected.rows || []) rawConnected.push([hour, ...row.map(dispatchReportText)]);
-      }
-      sqls.push({ hour, dispatch: dispatchSql, connected: connectedSql });
-    }
-    const report = buildDispatchReport(dispatchRows, connectedRows, granularity, sqls);
+    // Query all selected hours together: splitting an arbitrary time bucket at
+    // an hour boundary would count the same requestid twice in that bucket.
+    const connectedSql = dispatchSQL(hours, granularity);
+    if (hint) hint.textContent = '正在查询调度指标与 SQL 建连次数...';
+    const [dispatch, connected] = await Promise.all([
+      postJSON('/api/v1/dispatch/counts', {
+        day: $('fDay').value.trim(), hour_start: Number(hours[0]), hour_end: Number(hours[hours.length - 1]),
+        granularity, app: $('fApp').value.trim(), app_op: $('fAppOp').value,
+      }),
+      postJSON('/api/v1/query', { cluster: opts.cluster, catalog: $('catalog').value.trim(), schema: $('schema').value.trim(),
+        sql: connectedSql, request_id: dispatchRequestId('connect') }),
+    ]);
+    const entries = (data) => (data.rows || []).map((row) => ({ row, columns: data.columns || [] }));
+    const report = buildDispatchReport(entries(dispatch.node), entries(dispatch.user), entries(connected), granularity,
+      [{ hour: hours.join(', '), connected: connectedSql }]);
+    report.promQueries = dispatch.queries;
+    report.dispatchSource = dispatch.source;
     if (debug) {
       try {
+        const rawDispatch = [['dimension', ...dispatch.node.columns]];
+        for (const dimension of ['node', 'user']) {
+          for (const row of dispatch[dimension].rows || []) rawDispatch.push([dimension, ...row.map(dispatchReportText)]);
+        }
+        const rawConnected = [connected.columns, ...(connected.rows || []).map((row) => row.map(dispatchReportText))];
         const { dir } = await postJSON('/api/v1/dispatch/debug', {
           raw_dispatch: rawDispatch,
           raw_connected: rawConnected,
@@ -5796,24 +5799,23 @@
     return map;
   }
 
-  function buildDispatchReport(dispatchEntries, connectedEntries, granularity, sqls) {
-    const dispatch = dispatchRowsToMap(dispatchEntries);
-    const connected = dispatchRowsToMap(connectedEntries);
-    const keys = new Set([...dispatch.keys(), ...connected.keys()]);
-    const tableRows = [];
-    keys.forEach((key) => {
-      const dims = dispatch.get(key) || connected.get(key);
-      const redirects = dispatch.get(key)?.count || 0;
-      const connection = connected.get(key);
-      const connections = connection?.count || 0;
-      tableRows.push({ nodeid: dims.nodeid, time: dims.time, isp: dims.isp, region: dims.region, dispatch: redirects, connected: connections, rate: redirects ? connections * 100 / redirects : null, lagDuration: connection?.lagDuration || 0, costTime: connection?.costTime || 0 });
-    });
-    tableRows.sort((a, b) => (a.time + a.nodeid).localeCompare(b.time + b.nodeid));
-    return { granularity, sqls, tableRows,
-      byNode: aggregateDispatchRows(tableRows, ['nodeid']),
-      byRegionISP: aggregateDispatchRows(tableRows, ['region', 'isp']),
-      overall: aggregateDispatchRows(tableRows, []),
-    };
+  function joinDispatchCounts(dispatchEntries, connectedEntries, dimensions) {
+    const counts = (entries, name) => aggregateDispatchRows(Array.from(dispatchRowsToMap(entries).values(), (r) => ({
+      ...r, dispatch: name === 'dispatch' ? r.count : 0, connected: name === 'connected' ? r.count : 0,
+    })), dimensions);
+    // Node and user-region counters have different labels. Join each projection
+    // independently instead of inventing node + user-region metric samples.
+    return aggregateDispatchRows([...counts(dispatchEntries, 'dispatch'), ...counts(connectedEntries, 'connected')], dimensions);
+  }
+
+  function buildDispatchReport(nodeEntries, userEntries, connectedEntries, granularity, sqls) {
+    const byNode = joinDispatchCounts(nodeEntries, connectedEntries, ['nodeid']);
+    const byRegionISP = joinDispatchCounts(userEntries, connectedEntries, ['region', 'isp']);
+    const tableRows = [
+      ...byNode.map((r) => ({ ...r, dimension: '节点' })),
+      ...byRegionISP.map((r) => ({ ...r, dimension: '用户地域 / ISP' })),
+    ].sort((a, b) => (a.time + a.dimension + (a.nodeid || a.region)).localeCompare(b.time + b.dimension + (b.nodeid || b.region)));
+    return { granularity, sqls, tableRows, byNode, byRegionISP, overall: aggregateDispatchRows(byNode, []) };
   }
 
   function aggregateDispatchRows(rows, dimensions) {
@@ -7548,19 +7550,22 @@
     const rows = report.tableRows;
     const nodeids = Array.from(new Set(report.byNode.map((r) => r.nodeid))).filter(Boolean).sort();
     shell.innerHTML = '<h2 style="margin:0 0 12px">调度成功率（时间粒度：' + report.granularity + ' 分钟）</h2>'
+      + '<p>成功率 = SQL 去重建连次数 ÷ 调度计数器增量 × 100%。按北京时间对齐窗口；非 302/307 的 FLV 请求计入建连。节点与用户地域 / ISP 分别统计，总体按节点计数求和后计算。无调度分母显示 -，超过 100% 的值保留用于排查。</p>'
       + (report.debugDir ? '<p>CSV 已保存到 <code>' + dispatchReportEsc(report.debugDir) + '</code></p>' : '')
       + (report.debugError ? '<p style="color:#c62828">Debug 保存失败：' + dispatchReportEsc(report.debugError) + '</p>' : '')
       + (!rows.length ? '<p>所选条件没有调度或建连数据。</p>' : '')
-      + '<details style="background:#fff;padding:10px;margin-bottom:12px"><summary>原始 SQL 请求（' + report.sqls.length + ' 个小时）</summary>'
-      + report.sqls.map((x) => '<h4>hour = ' + dispatchReportEsc(x.hour) + '，调度返点</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.dispatch) + '</pre>'
+      + '<details style="background:#fff;padding:10px;margin-bottom:12px"><summary>原始查询（PromQL / SQL）</summary>'
+      + '<p>调度数据源：' + dispatchReportEsc(report.dispatchSource || '') + '</p>'
+      + (report.promQueries || []).map((x) => '<h4>' + dispatchReportEsc(x.dimension) + '，start=' + x.start + '，end=' + x.end + '，step=' + x.step + '</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.query) + '</pre>').join('')
+      + report.sqls.map((x) => (x.dispatch ? '<h4>旧版调度 SQL</h4><pre>' + dispatchReportEsc(x.dispatch) + '</pre>' : '')
         + '<h4>hour = ' + dispatchReportEsc(x.hour) + '，实际建连</h4><pre style="white-space:pre-wrap;overflow:auto">' + dispatchReportEsc(x.connected) + '</pre>').join('')
       + '</details>'
       + '<div id="dispatchOverallChart" style="height:320px;background:#fff;margin-bottom:12px"></div>'
       + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>节点折线图</b><div style="max-width:460px;margin-top:8px"><input id="dispatchNodeSearch" type="text" placeholder="输入 nodeid 搜索" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:4px"><select id="dispatchNodeSelect" aria-label="选择 node" style="width:100%;margin-top:6px"></select></div><div id="dispatchNodeChart" style="height:320px;margin-top:10px"></div><div id="dispatchNodeLagChart" style="height:320px"></div></div>'
       + '<div style="background:#fff;padding:10px;margin-bottom:12px"><b>地域 / ISP 折线图</b><div id="dispatchRegionCharts"></div></div>'
       + '<div style="background:#fff;padding:10px"><b>明细表</b><div style="overflow:auto;max-height:520px"><table style="border-collapse:collapse;width:100%;font-size:12px"><thead><tr>'
-      + '<th>nodeid</th><th>time</th><th>remoteIsp</th><th>remoteRegion</th><th>调度返点次数</th><th>实际建连次数</th><th>成功率(%)</th></tr></thead><tbody>'
-      + rows.map((r) => '<tr>' + [r.nodeid, r.time, r.isp, r.region, r.dispatch, r.connected, r.rate == null ? '-' : r.rate.toFixed(2)].map((v) => '<td style="border-top:1px solid #eee;padding:5px">' + dispatchReportEsc(v) + '</td>').join('') + '</tr>').join('')
+      + '<th>统计维度</th><th>nodeid</th><th>time</th><th>remoteIsp</th><th>remoteRegion</th><th>调度次数</th><th>实际建连次数</th><th>成功率(%)</th></tr></thead><tbody>'
+      + rows.map((r) => '<tr>' + [r.dimension, r.nodeid, r.time, r.isp, r.region, r.dispatch, r.connected, r.rate == null ? '-' : r.rate.toFixed(2)].map((v) => '<td style="border-top:1px solid #eee;padding:5px">' + dispatchReportEsc(v) + '</td>').join('') + '</tr>').join('')
       + '</tbody></table></div></div>';
     const nodeSelect = $('dispatchNodeSelect');
     const nodeSearch = $('dispatchNodeSearch');
