@@ -615,7 +615,6 @@ func (m *CommandManager) CmdPathquery() *Command {
 			"工作模式:\n" +
 			"  默认模式: 先通过 sched API 获取 PCDN 节点，再向该节点发起 pathquery\n" +
 			"  -local:   直连模式，跳过 sched 选点，直接向指定 -node 发起 pathquery（必须指定 -node）\n" +
-			"            此模式下 -ip 可选，不指定则 X-Real-IP header 为空\n" +
 			"参数说明:\n" +
 			"  -stream <流名>           播放流名称（默认使用配置值）\n" +
 			"  -domain <域名>           播放域名（默认使用配置值）\n" +
@@ -627,7 +626,7 @@ func (m *CommandManager) CmdPathquery() *Command {
 			"  -isp <运营商>            选点运营商，用于 sched API 筛选节点\n" +
 			"  -sched_ip <调度地址>     lived 调度服务地址（默认使用配置值）\n" +
 			"  -node <节点ID>           指定目标节点（-local 模式下必填）\n" +
-			"  -ip <客户端IP>           指定 X-Real-IP，模拟客户端来源 IP\n" +
+			"  -ip <客户端IP>           指定 X-Real-IP，优先于 PCDN 节点 IP；未指定时，默认模式使用节点 IP，-local 使用 -ip 的默认值\n" +
 			"  -origin <源站地址>       回源地址（format=slice 时会转换为 ex1 参数）\n" +
 			"  -skip <节点ID列表>       逗号分隔，pathquery 时跳过这些节点\n" +
 			"  -random                  当 -area/-isp 选点失败时，随机选取一个节点\n" +

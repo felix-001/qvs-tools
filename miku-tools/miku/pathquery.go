@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"mikutool/config"
 	"mikutool/public/util"
 	"os"
 	"strconv"
@@ -48,14 +49,10 @@ func (m *Miku) Pathquery() {
 			node = nodeId
 		}
 	}
-	clientIp := m.conf.Ip
-	if pcdn != "" {
-		fields := strings.Split(pcdn, ":")
-		if len(fields) != 2 {
-			logger.Error().Str("pcdn", pcdn).Msg("pcdn format err")
-			return
-		}
-		clientIp = fields[0]
+	clientIp, err := pathqueryClientIP(m.conf, pcdn)
+	if err != nil {
+		logger.Error().Err(err).Str("pcdn", pcdn).Msg("pcdn format err")
+		return
 	}
 	if m.conf.App == "" {
 		m.conf.App = m.conf.Bucket
@@ -134,4 +131,15 @@ func (m *Miku) Pathquery() {
 		log.Fatal(err)
 	}
 	fmt.Println("resp:", string(data))
+}
+
+func pathqueryClientIP(conf *config.Config, pcdn string) (string, error) {
+	if conf.IPExplicit || pcdn == "" {
+		return conf.Ip, nil
+	}
+	fields := strings.Split(pcdn, ":")
+	if len(fields) != 2 {
+		return "", fmt.Errorf("expected PCDN address in IP:port format")
+	}
+	return fields[0], nil
 }

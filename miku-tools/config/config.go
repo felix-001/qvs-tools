@@ -151,6 +151,7 @@ type Config struct {
 	Node                  string
 	ConnId                string
 	Ip                    string
+	IPExplicit            bool
 	Query                 string
 	App                   string
 	RawApp                string
@@ -468,6 +469,12 @@ func (c *Config) ParseConsole() {
 	flag.BoolVar(&c.Del, "del", false, "是否删除")
 
 	_ = flag.CommandLine.Parse(args)
+	c.IPExplicit = false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "ip" {
+			c.IPExplicit = true
+		}
+	})
 	if c.Cmd == "" {
 		c.Cmd = command
 	}
